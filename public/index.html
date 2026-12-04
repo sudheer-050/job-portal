@@ -275,18 +275,44 @@
                     <p class="hint">Recruiter replies and application-linked updates appear in one inbox.</p>
                     <div id="messagesContainer"><span class="source-status">No messages yet.</span></div>
                 </div>
-                <div class="recs-header" id="matches" data-workspace-view="discover">
-                    <div>
-                        <h2>Your job matches</h2>
-                        <p class="hint">Full matches are separated from relevant jobs with preference gaps.</p>
+                <div class="discover" id="matches" data-workspace-view="discover">
+                    <div class="discover-toolbar">
+                        <div class="discover-search">
+                            <label class="sr-only" for="discoverQuery">Search jobs</label>
+                            <input id="discoverQuery" type="search" placeholder="Search roles, companies, skills" autocomplete="off">
+                            <button type="button" class="icon-btn" id="refreshRecsBtn" aria-label="Refresh jobs">
+                                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+                                Refresh
+                            </button>
+                        </div>
+                        <div class="discover-filters">
+                            <label class="sr-only" for="filterRole">Role type</label>
+                            <select id="filterRole"><option value="">All roles</option><option value="ba">Business analyst</option><option value="bi">BI / analytics</option><option value="data">Data analyst</option><option value="other">Other</option></select>
+                            <label class="sr-only" for="filterWorkplace">Work style</label>
+                            <select id="filterWorkplace"><option value="">Any work style</option><option value="remote">Remote</option><option value="hybrid">Hybrid</option><option value="onsite">On-site</option><option value="unknown">Work style not listed</option></select>
+                            <label class="sr-only" for="filterSponsorship">Sponsorship</label>
+                            <select id="filterSponsorship"><option value="">Any sponsorship</option><option value="available">Offers sponsorship</option><option value="unavailable">Will not sponsor</option><option value="unknown">Sponsorship not stated</option></select>
+                            <label class="sr-only" for="filterCompany">Company</label>
+                            <input id="filterCompany" type="search" placeholder="Company">
+                            <label class="sr-only" for="filterLocation">Location</label>
+                            <input id="filterLocation" type="search" placeholder="Location">
+                            <label class="sr-only" for="filterPosted">Posted</label>
+                            <select id="filterPosted"><option value="">Any date</option><option value="1">Last 24 hours</option><option value="7">Last 7 days</option><option value="14">Last 14 days</option><option value="30">Last 30 days</option></select>
+                            <label class="sr-only" for="filterSalaryMin">Minimum salary</label>
+                            <input id="filterSalaryMin" type="number" min="0" step="1000" placeholder="Min salary">
+                            <label class="check-row" for="filterHasSalary"><input id="filterHasSalary" type="checkbox"> Has salary</label>
+                            <label class="check-row" for="filterHideApplied"><input id="filterHideApplied" type="checkbox" checked> Hide applied</label>
+                            <label class="sr-only" for="filterSort">Sort</label>
+                            <select id="filterSort"><option value="new">Newest</option><option value="match">Best match</option><option value="salary">Highest salary</option></select>
+                        </div>
                         <p class="source-status" id="sourceStatus">Checking job sources…</p>
+                        <p class="source-status" id="discoverFacets"></p>
                     </div>
-                    <button type="button" class="icon-btn" id="refreshRecsBtn">
-                        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
-                        Refresh
-                    </button>
+                    <div class="discover-split" id="discoverSplit">
+                        <div id="recsContainer" class="discover-list" role="list"></div>
+                        <aside id="jobDetail" class="discover-detail" aria-live="polite"><div class="empty-state">Select a job to see the posting.</div></aside>
+                    </div>
                 </div>
-                <div id="recsContainer" class="job-list" data-workspace-view="discover"></div>
             </div>
         </div>
     </div>
@@ -710,18 +736,31 @@
             try {
                 const [searchData, alertData] = await Promise.all([api('/api/jobs/searches'), api('/api/jobs/alerts')]);
                 const list = document.getElementById('savedSearchesList');
-                list.innerHTML = (searchData.searches || []).map(item => `<div class="mini-row"><div><strong>${escapeHtml(item.name)}</strong><p>${escapeHtml(item.query || 'All roles')}${item.alertsEnabled ? ' · Alerts on' : ''}</p></div><button class="btn btn-ghost btn-small" data-delete-search="${item.id}">Delete</button></div>`).join('') || '<span class="source-status">No saved searches.</span>';
+                savedSearchRows = searchData.searches || [];
+                list.innerHTML = savedSearchRows.map(item => `<div class="mini-row"><div><strong>${escapeHtml(item.name)}</strong><p>${escapeHtml(item.query || item.filters?.q || 'All roles')}${item.alertsEnabled ? ' · Alerts on' : ''}</p></div><div class="job-quick-actions"><button class="btn btn-primary btn-small" data-run-search="${item.id}">Run</button><button class="btn btn-ghost btn-small" data-delete-search="${item.id}">Delete</button></div></div>`).join('') || '<span class="source-status">No saved searches.</span>';
                 document.getElementById('digestFrequency').value = alertData.settings.digestFrequency || 'daily';
                 document.getElementById('alertApplications').checked = alertData.settings.applicationUpdates !== false;
             } catch (_) {}
         }
         document.getElementById('saveSearchBtn').addEventListener('click', async () => {
             const name = document.getElementById('searchName').value.trim(); if (!name) return alert('Enter a search name.');
-            await api('/api/jobs/searches',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,query:document.getElementById('searchQuery').value.trim(),alertsEnabled:true})});
+            const filters = typeof readDiscoverFilters === 'function' ? readDiscoverFilters() : {};
+            const typed = document.getElementById('searchQuery').value.trim();
+            if (typed) filters.q = typed;
+            await api('/api/jobs/searches',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,query:filters.q||'',location:filters.location||'',filters,alertsEnabled:true})});
             document.getElementById('searchName').value=''; document.getElementById('searchQuery').value=''; loadSearchesAndAlerts();
         });
         document.getElementById('savedSearchesList').addEventListener('click', async event => {
-            const button=event.target.closest('[data-delete-search]'); if(!button)return;
+            const run = event.target.closest('[data-run-search]');
+            const button=event.target.closest('[data-delete-search]');
+            if (run) {
+                const item = savedSearchRows.find(row => String(row.id) === run.dataset.runSearch);
+                if (item && typeof applyDiscoverFilters === 'function') applyDiscoverFilters(item.filters || {}, item.query, item.location);
+                if (typeof loadRecommendations === 'function') loadRecommendations();
+                setWorkspaceView('discover');
+                return;
+            }
+            if(!button)return;
             await api(`/api/jobs/searches/${button.dataset.deleteSearch}`,{method:'DELETE'}); loadSearchesAndAlerts();
         });
         document.getElementById('saveAlertsBtn').addEventListener('click', async () => {
@@ -780,6 +819,7 @@
         const applicationsContainer = document.getElementById('applicationsContainer');
         const messagesContainer = document.getElementById('messagesContainer');
         const alertsContainer = document.getElementById('alertsContainer');
+        let savedSearchRows = [];
         let applicationTab = 'preparing';
         // Which tab each status belongs to. Anything not listed (tailoring, verifying, submitting...) is still being prepared.
         const STATUS_TAB = { ready_to_submit: 'ready', action_required: 'needs', needs_review: 'needs', applied: 'applied' };
@@ -1060,7 +1100,7 @@
             loadApplications();
         });
 
-        recsContainer.addEventListener('click', async event => {
+        async function onJobAction(event) {
             const focusButton = event.target.closest('[data-focus-job]');
             if (focusButton) { await addFocusedJob(focusButton.dataset.focusJob); return; }
             const saveButton = event.target.closest('[data-save-job]');
@@ -1094,7 +1134,7 @@
                 button.textContent = 'Tailor & apply';
                 alert(err.message);
             }
-        });
+        }
 
         async function loadSourceStatus() {
             try {
@@ -1118,93 +1158,178 @@
             if (score >= 35) return 'match-mid';
             return 'match-low';
         }
-
-        function renderRecommendations(recs, message) {
-            if (!recs || !recs.length) {
-                recsContainer.innerHTML = `<div class="empty-state">${ICON_EMPTY}<span>${escapeHtml(message || 'No matches yet — add a role to get started.')}</span></div>`;
+        const discoverJobs = [];
+        let discoverCursor = null;
+        let selectedJobId = null;
+        const jobDetail = document.getElementById('jobDetail');
+        const discoverSplit = document.getElementById('discoverSplit');
+        function readDiscoverFilters() {
+            return {
+                q: document.getElementById('discoverQuery').value.trim(),
+                roleType: document.getElementById('filterRole').value,
+                workplace: document.getElementById('filterWorkplace').value,
+                sponsorship: document.getElementById('filterSponsorship').value,
+                company: document.getElementById('filterCompany').value.trim(),
+                location: document.getElementById('filterLocation').value.trim(),
+                posted: document.getElementById('filterPosted').value,
+                salaryMin: document.getElementById('filterSalaryMin').value,
+                hasSalary: document.getElementById('filterHasSalary').checked,
+                hideApplied: document.getElementById('filterHideApplied').checked,
+                sort: document.getElementById('filterSort').value,
+            };
+        }
+        function applyDiscoverFilters(filters = {}, query, location) {
+            const value = { ...filters };
+            if (query) value.q = query;
+            if (location) value.location = location;
+            document.getElementById('discoverQuery').value = value.q || '';
+            document.getElementById('filterRole').value = value.roleType || '';
+            document.getElementById('filterWorkplace').value = value.workplace || '';
+            document.getElementById('filterSponsorship').value = value.sponsorship || '';
+            document.getElementById('filterCompany').value = value.company || '';
+            document.getElementById('filterLocation').value = value.location || '';
+            document.getElementById('filterPosted').value = value.posted || '';
+            document.getElementById('filterSalaryMin').value = value.salaryMin || '';
+            document.getElementById('filterHasSalary').checked = Boolean(value.hasSalary);
+            document.getElementById('filterHideApplied').checked = value.hideApplied !== false;
+            document.getElementById('filterSort').value = value.sort || 'new';
+        }
+        function searchParams(cursor) {
+            const filters = readDiscoverFilters();
+            const params = new URLSearchParams();
+            Object.entries(filters).forEach(([key, value]) => {
+                if (value !== '' && value !== false && value !== null && value !== undefined) params.set(key, String(value));
+            });
+            if (cursor) params.set('cursor', cursor);
+            return params;
+        }
+        function money(job) {
+            if (!job.salaryMin && !job.salaryMax) return 'Salary not listed';
+            const min = job.salaryMin ? `$${Math.round(job.salaryMin / 1000)}k` : '';
+            const max = job.salaryMax ? `$${Math.round(job.salaryMax / 1000)}k` : '';
+            return min && max ? `${min}–${max}` : (min || max);
+        }
+        function when(value) {
+            if (!value) return 'Not listed';
+            const date = new Date(value);
+            return Number.isNaN(date.getTime()) ? 'Not listed' : date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+        }
+        function sponsorLabel(status) {
+            if (status === 'available') return 'Offers sponsorship';
+            if (status === 'unavailable') return 'Will not sponsor';
+            return 'Sponsorship not stated';
+        }
+        function linkCheckedLabel(job) {
+            if (job.linkStatus === 'gone') return 'Link no longer opens this job';
+            if (job.linkStatus === 'blocked') return 'Link check was blocked';
+            if (job.linkStatus === 'ok' && job.linkCheckedAt) return `Link checked ${when(job.linkCheckedAt)}`;
+            return 'Not checked yet';
+        }
+        function renderDetail(job) {
+            if (!job) {
+                jobDetail.innerHTML = '<div class="empty-state">Select a job to see the posting.</div>';
                 return;
             }
-            function renderJob(job) {
-                const salary = (job.salaryMin || job.salaryMax)
-                    ? `$${Math.round((job.salaryMin || 0) / 1000)}k${job.salaryMax ? '–$' + Math.round(job.salaryMax / 1000) + 'k' : '+'}`
-                    : null;
-                const alreadySaysRemote = /remote/i.test(job.location || '');
-                const metaItems = [
-                    job.location ? { icon: ICON_LOCATION, text: job.location } : null,
-                    (job.remote && !alreadySaysRemote) ? { icon: ICON_REMOTE, text: 'Remote' } : null,
-                    salary ? { icon: ICON_SALARY, text: salary } : null,
-                ].filter(Boolean);
-                const initial = (job.company || '?').charAt(0).toUpperCase();
-                const posted = job.postedAt ? new Date(job.postedAt) : null;
-                const postedText = posted && !Number.isNaN(posted.getTime())
-                    ? `Posted ${posted.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`
-                    : null;
-                const application = job.application || null;
-                const appLabels = { applied: 'Applied', ready_to_submit: 'Ready to submit', action_required: 'Needs you', needs_review: 'Needs you' };
-                const appLabel = application ? (appLabels[application.status] || 'Preparing') : '';
-                const appliedOn = application && application.status === 'applied' && application.appliedAt ? new Date(application.appliedAt) : null;
-                const appliedText = appliedOn && !Number.isNaN(appliedOn.getTime()) ? ' ' + appliedOn.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
-                const flags = [
-                    job.isNew ? '<span class="job-flag new">New</span>' : '',
-                    application ? '<span class="job-flag ' + (application.status === 'applied' ? 'applied' : 'working') + '">' + escapeHtml(appLabel + appliedText) + '</span>' : '',
-                ].join('');
-                const tailorButton = !application
-                    ? `<button class="btn btn-primary btn-small" data-tailor-job="${escapeHtml(job.id)}">Tailor &amp; apply</button>`
-                    : application.status === 'applied'
-                        ? '<button class="btn btn-ghost btn-small" disabled>Applied</button>'
-                        : '<button class="btn btn-primary btn-small" data-go-applications>View application</button>';
-                const reasons = (job.matchReasons || []).slice(0, 3);
-                const gaps = (job.preferenceMismatches || []).slice(0, 4);
-                return `
-                    <div class="job-card" data-app-status="${application ? escapeHtml(application.status) : ''}" data-is-new="${job.isNew ? '1' : '0'}">
-                        <div class="company-avatar" style="background:${colorForName(job.company || job.title || 'x')}">${escapeHtml(initial)}</div>
-                        <div class="job-card-body">
-                            <div class="job-card-top">
-                                <div>
-                                    <h3>${escapeHtml(job.title || '')}</h3>
-                                    <div class="company">${escapeHtml(job.company || 'Company not listed')}</div>
-                                </div>
-                                <span class="match-badge ${matchTier(job.matchScore)}"><span class="dot"></span>${job.matchCategory === 'full' ? 'Full match' : 'Recommended'} · ${job.matchScore}%</span>
-                            </div>
-                            ${flags ? `<div class="job-flags">${flags}</div>` : ''}
-                            <div class="job-meta">${metaItems.map(m => `<span>${m.icon}${escapeHtml(m.text)}</span>`).join('')}</div>
-                            ${reasons.length ? `<div class="match-reasons">${reasons.map(reason => `<span class="match-reason">${escapeHtml(reason)}</span>`).join('')}</div>` : ''}
-                            ${gaps.length ? `<div class="match-reasons preference-gaps">${gaps.map(gap => `<span class="match-reason">${escapeHtml(gap)}</span>`).join('')}</div>` : ''}
-                            <div class="job-card-footer">
-                                <span class="source-tag">via ${escapeHtml(job.source || '')}${postedText ? ` · ${escapeHtml(postedText)}` : ''}</span>
-                                <span class="job-quick-actions"><button class="btn btn-ghost btn-small" data-save-job="${escapeHtml(job.id)}">${job.saved ? 'Saved' : 'Save'}</button><button class="btn btn-ghost btn-small" data-focus-job="${escapeHtml(job.id)}">Focus</button><button class="btn btn-ghost btn-small" data-hide-job="${escapeHtml(job.id)}">Hide</button><button class="btn btn-ghost btn-small" data-report-job="${escapeHtml(job.id)}">Report</button><button class="btn btn-ghost btn-small" data-co-evaluate="${escapeHtml(job.id)}">Evaluate</button>${tailorButton}<a class="apply-link" href="${escapeHtml(job.applyUrl || '#')}" target="_blank" rel="noopener noreferrer">Direct${ICON_APPLY}</a></span>
-                            </div>
-                        </div>
-                    </div>
-                `;
-            }
-            const fullMatches = recs.filter(job => job.matchCategory === 'full');
-            const alternatives = recs.filter(job => job.matchCategory !== 'full');
-            const groups = [];
-            if (fullMatches.length) {
-                groups.push(`<section class="recommendation-group"><div class="recommendation-group-header"><h3>Matches all preferences <span class="recommendation-count">(${fullMatches.length})</span></h3><p>Every preference that could be checked matches your profile.</p></div><div class="job-list">${fullMatches.map(renderJob).join('')}</div></section>`);
-            }
-            if (alternatives.length) {
-                groups.push(`<section class="recommendation-group"><div class="recommendation-group-header"><h3>Recommended alternatives <span class="recommendation-count">(${alternatives.length})</span></h3><p>Relevant roles with missing or different preferences. Each gap is shown in amber.</p></div><div class="job-list">${alternatives.map(renderJob).join('')}</div></section>`);
-            }
-            recsContainer.innerHTML = groups.join('');
+            const why = (job.matchReasons || []).slice(0, 3).join(' ');
+            const status = job.application ? job.application.status.replaceAll('_', ' ') : 'Not applied';
+            const requirements = (job.requirements || []).map(line => `<li>${escapeHtml(line)}</li>`).join('');
+            const button = job.buttonUrl
+                ? `<a class="btn btn-primary discover-apply" href="${escapeHtml(job.buttonUrl)}" target="_blank" rel="noopener noreferrer">${job.buttonKind === 'apply_form' ? 'Apply form' : 'View job posting'}</a>`
+                : '<p class="discover-nolink">No direct posting link is available.</p>';
+            jobDetail.innerHTML = `
+                <button type="button" class="btn btn-ghost btn-small discover-back" id="discoverBack">Back to results</button>
+                <p class="discover-score ${matchTier(job.matchScore)}">${Number(job.matchScore) || 0}</p>
+                <h2>${escapeHtml(job.title || '')}</h2>
+                <p class="discover-kicker">${escapeHtml(job.company || 'Company not listed')} · ${escapeHtml(job.location || 'Location not listed')}${job.remote ? ' · Remote' : ''}</p>
+                <p>${escapeHtml(money(job))} · ${escapeHtml(job.workplaceType || 'unknown')} · ${escapeHtml(job.employerKind === 'staffing' ? 'Staffing' : job.employerKind === 'in_house' ? 'In-house' : 'Employer type unknown')}</p>
+                <p><strong>${escapeHtml(sponsorLabel(job.sponsorshipStatus))}</strong></p>
+                ${job.sponsorshipExcerpt ? `<p class="discover-quote">“${escapeHtml(job.sponsorshipExcerpt)}”</p>` : ''}
+                <p class="discover-why">${why ? escapeHtml(why) : 'Match reasons will appear once a role is on your profile.'}</p>
+                <p>Posted ${escapeHtml(when(job.postedAt))} · First seen ${escapeHtml(when(job.firstSeenAt))}</p>
+                <p>Application status: <strong>${escapeHtml(status)}</strong></p>
+                <p class="source-status">${escapeHtml(linkCheckedLabel(job))}</p>
+                <div class="discover-section"><h3>Summary</h3><p>${escapeHtml(job.summary || 'No description was collected.')}</p></div>
+                <div class="discover-section"><h3>Key requirements</h3>${requirements ? `<ul>${requirements}</ul>` : '<p>No requirement lines were detected.</p>'}</div>
+                <div class="job-quick-actions">
+                    <button class="btn btn-ghost btn-small" data-save-job="${escapeHtml(job.id)}">${job.saved ? 'Saved' : 'Save'}</button>
+                    <button class="btn btn-ghost btn-small" data-focus-job="${escapeHtml(job.id)}">Focus</button>
+                    <button class="btn btn-ghost btn-small" data-hide-job="${escapeHtml(job.id)}">Hide</button>
+                    ${job.application ? '' : `<button class="btn btn-ghost btn-small" data-tailor-job="${escapeHtml(job.id)}">Tailor &amp; apply</button>`}
+                </div>
+                ${button}`;
         }
-
-        async function loadRecommendations() {
-            recsContainer.innerHTML = `<div class="loading-state">${ICON_LOADING}<span>Finding your best matches…</span></div>`;
+        function renderRows(jobs) {
+            if (!jobs.length) {
+                recsContainer.innerHTML = `<div class="empty-state">${ICON_EMPTY}<span>No postings match these filters.</span></div>`;
+                renderDetail(null);
+                return;
+            }
+            recsContainer.innerHTML = jobs.map(job => `
+                <article class="job-card discover-row${job.id === selectedJobId ? ' is-selected' : ''}" data-job-id="${escapeHtml(job.id)}" role="listitem">
+                    <div class="discover-score ${matchTier(job.matchScore)}">${Number(job.matchScore) || 0}</div>
+                    <div>
+                        <h3>${escapeHtml(job.title || '')}</h3>
+                        <div class="company">${escapeHtml(job.company || 'Company not listed')}</div>
+                        <div class="discover-meta">${escapeHtml(job.location || 'Location not listed')}${job.remote ? ' · Remote' : ''} · ${escapeHtml(sponsorLabel(job.sponsorshipStatus))} · ${escapeHtml(money(job))}</div>
+                    </div>
+                </article>`).join('') + (discoverCursor ? '<button type="button" class="btn btn-ghost" id="discoverMore">Load more</button>' : '');
+            renderDetail(jobs.find(job => job.id === selectedJobId) || jobs[0]);
+        }
+        function showFacets(facets) {
+            const line = document.getElementById('discoverFacets');
+            if (!facets) { line.textContent = ''; return; }
+            line.textContent = `BA ${facets.role_ba || 0} · BI ${facets.role_bi || 0} · Data ${facets.role_data || 0} · Remote ${facets.workplace_remote || 0} · Sponsors ${facets.sponsor_available || 0} · Will not sponsor ${facets.sponsor_unavailable || 0}`;
+        }
+        async function loadRecommendations(options = {}) {
+            const append = Boolean(options.append);
+            if (!append) {
+                discoverCursor = null;
+                recsContainer.innerHTML = `<div class="loading-state">${ICON_LOADING}<span>Searching postings…</span></div>`;
+            }
             refreshBtn.classList.add('spinning');
             try {
-                const data = await api('/api/jobs/recommendations');
-                renderRecommendations(data.recommendations, data.message);
+                const data = await api(`/api/jobs/search?${searchParams(append ? discoverCursor : '')}`);
+                const jobs = data.jobs || [];
+                if (append) discoverJobs.push(...jobs);
+                else {
+                    discoverJobs.length = 0;
+                    discoverJobs.push(...jobs);
+                    selectedJobId = jobs[0] ? jobs[0].id : null;
+                }
+                discoverCursor = data.nextCursor || null;
+                showFacets(data.facets);
+                renderRows(discoverJobs);
             } catch (err) {
-                recsContainer.innerHTML = `<div class="empty-state">${ICON_EMPTY}<span>${escapeHtml(err.message)}</span></div>`;
+                recsContainer.innerHTML = `<div class="empty-state">${ICON_EMPTY}<span>${escapeHtml(err.message)}</span><button type="button" class="btn btn-ghost btn-small" id="discoverRetry">Try again</button></div>`;
+                jobDetail.innerHTML = `<div class="empty-state">${escapeHtml(err.message)}</div>`;
             } finally {
                 refreshBtn.classList.remove('spinning');
                 loadSourceStatus();
             }
         }
-
-        refreshBtn.addEventListener('click', loadRecommendations);
+        recsContainer.addEventListener('click', onJobAction);
+        jobDetail.addEventListener('click', onJobAction);
+        recsContainer.addEventListener('click', event => {
+            if (event.target.closest('#discoverMore')) { loadRecommendations({ append: true }); return; }
+            if (event.target.closest('#discoverRetry')) { loadRecommendations(); return; }
+            const row = event.target.closest('[data-job-id]');
+            if (!row || event.target.closest('button, a')) return;
+            selectedJobId = row.dataset.jobId;
+            discoverSplit.classList.add('is-detail');
+            renderRows(discoverJobs);
+        });
+        jobDetail.addEventListener('click', event => {
+            if (event.target.closest('#discoverBack')) {
+                discoverSplit.classList.remove('is-detail');
+            }
+        });
+        document.getElementById('discoverQuery').addEventListener('keydown', event => {
+            if (event.key === 'Enter') loadRecommendations();
+        });
+        ['filterRole', 'filterWorkplace', 'filterSponsorship', 'filterPosted', 'filterHasSalary', 'filterHideApplied', 'filterSort', 'filterCompany', 'filterLocation', 'filterSalaryMin'].forEach(id => {
+            document.getElementById(id).addEventListener('change', () => loadRecommendations());
+        });
+        refreshBtn.addEventListener('click', () => loadRecommendations());
     </script>
     <script src="/jobs/forgot.js"></script>
     <script src="/jobs/careerops.js"></script>

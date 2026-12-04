@@ -77,7 +77,7 @@ test('experience, education, employment type, and sponsorship affect ranking', (
     assert.ok(ranked[0].matchReasons.includes('Employment type matched'));
     assert.equal(ranked[0].matchCategory, 'full');
     assert.equal(ranked[1].matchCategory, 'recommended');
-    assert.ok(ranked[1].preferenceMismatches.includes('Visa sponsorship is unavailable'));
+    assert.ok(ranked[1].preferenceMismatches.some(item => item.startsWith('Visa sponsorship is unavailable')));
 });
 
 test('unverified requested criteria are shown as recommended alternatives', () => {
@@ -91,5 +91,50 @@ test('unverified requested criteria are shown as recommended alternatives', () =
     assert.ok(ranked.preferenceMismatches.includes('Experience requirement is not listed'));
     assert.ok(ranked.preferenceMismatches.includes('Education requirement is not listed'));
     assert.ok(ranked.preferenceMismatches.includes('Employment type is not listed'));
-    assert.ok(ranked.preferenceMismatches.includes('Visa sponsorship is not confirmed'));
+    assert.equal(ranked.preferenceMismatches.some(item => /not confirmed/i.test(item)), false);
+});
+
+test('remote roles stay in the list when a city is saved', () => {
+    const preference = { role: 'Business Analyst', location: 'Chicago, IL', remote_pref: 'remote' };
+    const remote = normalizeJob({ source: 'greenhouse', id: 'remote', title: 'Business Intelligence Analyst', location: 'Remote - United States', workplaceType: 'remote', applyUrl: 'https://example.com/remote' });
+    const paris = normalizeJob({ source: 'greenhouse', id: 'paris', title: 'Business Analyst', location: 'Paris, France', applyUrl: 'https://example.com/paris' });
+    const ranked = rankJobs([preference], '', [paris, remote]);
+    assert.deepEqual(ranked.map(job => job.id), [remote.id]);
+});
+
+test('short role tokens such as BI are kept', () => {
+    const { tokens } = require('./core');
+    assert.ok(tokens('BI Analyst').has('bi'));
+    assert.ok(tokens('QA').has('qa'));
+    assert.ok(tokens('ML Engineer').has('ml'));
+    assert.ok(tokens('AI').has('ai'));
+    assert.ok(tokens('R').has('r'));
+    assert.ok(tokens('BA').has('ba'));
+    assert.equal(tokens('to be').has('to'), false);
+});
+
+test('sponsorship refusals cap the score and offers rank above unknown', () => {
+    const preference = { role: 'Business Analyst', location: 'Chicago', remote_pref: 'any', sponsorship: 'required' };
+    const base = { source: 'greenhouse', title: 'Business Analyst', location: 'Chicago, IL', workplaceType: 'onsite', applyUrl: 'https://example.com/job' };
+    const offered = normalizeJob({ ...base, id: 'yes', description: 'Visa sponsorship is available.' });
+    const unknown = normalizeJob({ ...base, id: 'unk', description: 'SQL and dashboards.', applyUrl: 'https://example.com/unk' });
+    const refused = normalizeJob({ ...base, id: 'no', description: 'We do not offer visa sponsorship.', applyUrl: 'https://example.com/no' });
+    const ranked = rankJobs([preference], '', [refused, unknown, offered]);
+    assert.equal(ranked[0].id, offered.id);
+    assert.ok(ranked.find(job => job.id === refused.id).matchScore <= 20);
+    assert.ok(ranked.find(job => job.id === offered.id).matchScore > ranked.find(job => job.id === unknown.id).matchScore);
+    assert.match(ranked.find(job => job.id === refused.id).preferenceMismatches.join(' '), /do not offer visa sponsorship/i);
+    assert.equal(detectSponsorship('Must be a U.S. citizen or green card holder.'), 'unavailable');
+    assert.equal(detectSponsorship('No C2C/H-1B.'), 'unavailable');
+    assert.equal(detectSponsorship('Candidates must be authorized to work without sponsorship.'), 'unavailable');
+    assert.equal(detectSponsorship('Sponsorship will be provided.'), 'available');
+    assert.equal(detectSponsorship('SQL and stakeholder management.'), 'unknown');
+});
+
+test('masters without the word degree is still a master requirement', () => {
+    assert.equal(detectEducationRequirement('Masters preferred'), 'master');
+});
+
+test('experience ignores a benefits mention and uses the real requirement', () => {
+    assert.equal(detectMinimumExperience('401k after 2 years. Requires 5+ years of analytics experience.'), 5);
 });

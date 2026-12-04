@@ -1,6 +1,7 @@
 'use strict';
 
-const { normalizeQuery, rankJobs } = require('./core');
+const { detectEmployerKind, detectRoleType, normalizeQuery, rankJobs, sponsorshipDetail } = require('./core');
+const { boardDeactivateDecision, selectButtonTarget } = require('./links');
 const { createBoardSources, createSearchSources } = require('./sources');
 
 const DEFAULT_TTL_MS = 6 * 60 * 60 * 1000;
@@ -60,23 +61,83 @@ function createJobService({ pool, env = process.env, logger = console } = {}) {
                 finished_at TIMESTAMPTZ NOT NULL
             );
         `);
+        await pool.query(`
+            ALTER TABLE job_postings ADD COLUMN IF NOT EXISTS job_url TEXT;
+            ALTER TABLE job_postings ADD COLUMN IF NOT EXISTS link_status VARCHAR(24);
+            ALTER TABLE job_postings ADD COLUMN IF NOT EXISTS link_checked_at TIMESTAMPTZ;
+            ALTER TABLE job_postings ADD COLUMN IF NOT EXISTS link_final_url TEXT;
+            ALTER TABLE job_postings ADD COLUMN IF NOT EXISTS sponsorship_status VARCHAR(16);
+            ALTER TABLE job_postings ADD COLUMN IF NOT EXISTS sponsorship_excerpt TEXT;
+            ALTER TABLE job_postings ADD COLUMN IF NOT EXISTS employer_kind VARCHAR(16);
+            ALTER TABLE job_postings ADD COLUMN IF NOT EXISTS role_type VARCHAR(16);
+            UPDATE job_postings
+               SET job_url = regexp_replace(apply_url, '/(apply|application)/?$', '', 'i')
+             WHERE job_url IS NULL AND apply_url ~* '/(apply|application)/?$';
+            UPDATE job_postings SET job_url = apply_url WHERE job_url IS NULL;
+        `);
+        await pool.query('CREATE EXTENSION IF NOT EXISTS pg_trgm');
+        await pool.query(`
+            DO $$
+            BEGIN
+                IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'job_postings' AND column_name = 'title_tsv') THEN
+                    ALTER TABLE job_postings ADD COLUMN title_tsv tsvector
+                        GENERATED ALWAYS AS (to_tsvector('simple', coalesce(title, '') || ' ' || coalesce(company, ''))) STORED;
+                END IF;
+                IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'job_postings' AND column_name = 'body_tsv') THEN
+                    ALTER TABLE job_postings ADD COLUMN body_tsv tsvector
+                        GENERATED ALWAYS AS (to_tsvector('simple', coalesce(description, ''))) STORED;
+                END IF;
+                IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'job_postings' AND column_name = 'search_tsv') THEN
+                    ALTER TABLE job_postings ADD COLUMN search_tsv tsvector
+                        GENERATED ALWAYS AS (to_tsvector('simple', coalesce(title, '') || ' ' || coalesce(company, '') || ' ' || coalesce(description, ''))) STORED;
+                END IF;
+            END $$;
+            CREATE INDEX IF NOT EXISTS job_postings_title_tsv_idx ON job_postings USING GIN (title_tsv);
+            CREATE INDEX IF NOT EXISTS job_postings_body_tsv_idx ON job_postings USING GIN (body_tsv);
+            CREATE INDEX IF NOT EXISTS job_postings_search_tsv_idx ON job_postings USING GIN (search_tsv);
+            CREATE INDEX IF NOT EXISTS job_postings_company_trgm_idx ON job_postings USING GIN (company gin_trgm_ops);
+            CREATE INDEX IF NOT EXISTS job_postings_location_trgm_idx ON job_postings USING GIN (location gin_trgm_ops);
+            CREATE INDEX IF NOT EXISTS job_postings_recent_idx ON job_postings (COALESCE(posted_at, first_seen_at) DESC, id DESC);
+            CREATE INDEX IF NOT EXISTS job_postings_sponsor_workplace_idx ON job_postings (sponsorship_status, workplace_type) WHERE active = true;
+        `);
+    }
+
+    async function backfillSignals() {
+        const rows = await pool.query(
+            `SELECT id, title, company, description FROM job_postings WHERE sponsorship_status IS NULL LIMIT 2000`
+        );
+        for (const row of rows.rows) {
+            const sponsorship = sponsorshipDetail(row.description);
+            const job = { title: row.title, company: row.company, description: row.description };
+            await pool.query(
+                `UPDATE job_postings SET sponsorship_status=$2, sponsorship_excerpt=$3, employer_kind=$4, role_type=$5
+                 WHERE id=$1 AND sponsorship_status IS NULL`,
+                [row.id, sponsorship.status, sponsorship.excerpt || null, detectEmployerKind(job), detectRoleType(row.title)]
+            );
+        }
     }
 
     async function upsertJob(client, job) {
+        const sponsorship = sponsorshipDetail(job.description);
         await client.query(
             `INSERT INTO job_postings
                 (id, source, source_job_id, title, company, location, salary_min, salary_max, workplace_type,
-                 description, apply_url, canonical_key, posted_at, last_seen_at, active, metadata)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,now(),true,$14::jsonb)
+                 description, apply_url, job_url, canonical_key, posted_at, last_seen_at, active, metadata,
+                 sponsorship_status, sponsorship_excerpt, employer_kind, role_type, link_status)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,now(),true,$15::jsonb,$16,$17,$18,$19,'unchecked')
              ON CONFLICT (id) DO UPDATE SET
                 title=EXCLUDED.title, company=EXCLUDED.company, location=EXCLUDED.location,
                 salary_min=EXCLUDED.salary_min, salary_max=EXCLUDED.salary_max,
                 workplace_type=EXCLUDED.workplace_type, description=EXCLUDED.description,
-                apply_url=EXCLUDED.apply_url, canonical_key=EXCLUDED.canonical_key,
+                apply_url=EXCLUDED.apply_url, job_url=EXCLUDED.job_url, canonical_key=EXCLUDED.canonical_key,
                 posted_at=COALESCE(EXCLUDED.posted_at, job_postings.posted_at),
-                last_seen_at=now(), active=true, metadata=EXCLUDED.metadata`,
+                last_seen_at=now(), active=true, metadata=EXCLUDED.metadata,
+                sponsorship_status=EXCLUDED.sponsorship_status, sponsorship_excerpt=EXCLUDED.sponsorship_excerpt,
+                employer_kind=EXCLUDED.employer_kind, role_type=EXCLUDED.role_type`,
             [job.id, job.source, job.sourceId, job.title, job.company, job.location, job.salaryMin, job.salaryMax,
-                job.workplaceType, job.description, job.applyUrl, job.canonicalKey, job.postedAt, JSON.stringify(job.metadata)]
+                job.workplaceType, job.description, job.applyUrl, job.jobUrl || job.applyUrl, job.canonicalKey, job.postedAt,
+                JSON.stringify(job.metadata), sponsorship.status, sponsorship.excerpt || null,
+                detectEmployerKind(job), detectRoleType(job.title)]
         );
     }
 
@@ -121,7 +182,7 @@ function createJobService({ pool, env = process.env, logger = console } = {}) {
     async function isFresh(syncKey) {
         const result = await pool.query('SELECT finished_at, status FROM job_source_syncs WHERE sync_key=$1', [syncKey]);
         const row = result.rows[0];
-        return Boolean(row?.status === 'ok' && Date.now() - new Date(row.finished_at).getTime() < ttlMs);
+        return Boolean(['ok', 'empty'].includes(row?.status) && Date.now() - new Date(row.finished_at).getTime() < ttlMs);
     }
 
     function once(key, operation) {
@@ -161,16 +222,20 @@ function createJobService({ pool, env = process.env, logger = console } = {}) {
             if (!force && await isFresh(key)) return { cached: true, count: 0 };
             const startedAt = new Date();
             try {
+                const previous = await pool.query('SELECT status FROM job_source_syncs WHERE sync_key=$1', [key]);
                 const jobs = await source.fetch(target);
+                const decision = boardDeactivateDecision(previous.rows[0]?.status, jobs.length);
                 const client = await pool.connect();
                 try {
                     await client.query('BEGIN');
                     for (const job of jobs) await upsertJob(client, job);
-                    await client.query(
-                        `UPDATE job_postings SET active=false
-                         WHERE source=$1 AND metadata->>'board'=$2 AND last_seen_at < $3`,
-                        [source.name, target.slug, startedAt]
-                    );
+                    if (decision !== 'keep') {
+                        await client.query(
+                            `UPDATE job_postings SET active=false
+                             WHERE source=$1 AND metadata->>'board'=$2 AND last_seen_at < $3`,
+                            [source.name, target.slug, startedAt]
+                        );
+                    }
                     await client.query('COMMIT');
                 } catch (error) {
                     await client.query('ROLLBACK');
@@ -178,8 +243,10 @@ function createJobService({ pool, env = process.env, logger = console } = {}) {
                 } finally {
                     client.release();
                 }
-                await recordSync(key, source.name, 'ok', jobs.length, null, startedAt);
-                return { source: source.name, target: target.slug, count: jobs.length };
+                const status = jobs.length === 0 ? 'empty' : 'ok';
+                const note = decision === 'keep' ? 'First empty response; existing jobs were left active.' : null;
+                await recordSync(key, source.name, status, jobs.length, note, startedAt);
+                return { source: source.name, target: target.slug, count: jobs.length, deactivated: decision };
             } catch (error) {
                 await recordSync(key, source.name, 'error', 0, error.message, startedAt);
                 logger.warn(`Job board ${source.name}/${target.slug} failed:`, error.message);
@@ -213,7 +280,9 @@ function createJobService({ pool, env = process.env, logger = console } = {}) {
         return {
             id: row.id, source: row.source, title: row.title, company: row.company, location: row.location,
             salaryMin: row.salary_min, salaryMax: row.salary_max, workplaceType: row.workplace_type,
-            remote: row.workplace_type === 'remote', description: row.description, applyUrl: row.apply_url,
+            remote: row.workplace_type === 'remote', description: row.description,
+            jobUrl: row.job_url || row.apply_url, applyUrl: row.apply_url,
+            linkStatus: row.link_status || null,
             canonicalKey: row.canonical_key, postedAt: row.posted_at, firstSeenAt: row.first_seen_at, lastSeenAt: row.last_seen_at,
             metadata: row.metadata || {},
         };
@@ -235,7 +304,9 @@ function createJobService({ pool, env = process.env, logger = console } = {}) {
         return rankJobs(preferences, resumeText, result.rows.map(serializeRow), limit).map(job => ({
             id: job.id, source: job.source, title: job.title, company: job.company, location: job.location,
             salaryMin: job.salaryMin, salaryMax: job.salaryMax, workplaceType: job.workplaceType,
-            remote: job.remote, applyUrl: job.applyUrl, postedAt: job.postedAt, firstSeenAt: job.firstSeenAt,
+            remote: job.remote, jobUrl: job.jobUrl, applyUrl: job.applyUrl,
+            buttonUrl: selectButtonTarget(job).href, buttonKind: selectButtonTarget(job).kind,
+            postedAt: job.postedAt, firstSeenAt: job.firstSeenAt,
             matchScore: job.matchScore, matchReasons: job.matchReasons, matchedRole: job.matchedRole,
             matchCategory: job.matchCategory, preferenceMismatches: job.preferenceMismatches,
             matchDetails: job.matchDetails,
@@ -259,6 +330,7 @@ function createJobService({ pool, env = process.env, logger = console } = {}) {
         await ensureSchema();
         logger.log('Job Portal tables ready');
         refreshCompanyBoards().catch(error => logger.warn('Initial company-board refresh failed:', error.message));
+        backfillSignals().catch(error => logger.warn('Posting signal backfill failed:', error.message));
         timer = setInterval(() => {
             refreshCompanyBoards({ force: true }).catch(error => logger.warn('Scheduled company-board refresh failed:', error.message));
         }, ttlMs);
@@ -267,7 +339,7 @@ function createJobService({ pool, env = process.env, logger = console } = {}) {
 
     function stop() { if (timer) clearInterval(timer); }
 
-    return { initialize, recommendations, refreshCompanyBoards, refreshForPreferences, status, stop };
+    return { backfillSignals, initialize, recommendations, refreshCompanyBoards, refreshForPreferences, status, stop };
 }
 
 module.exports = { createJobService };

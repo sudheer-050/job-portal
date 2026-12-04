@@ -10,6 +10,8 @@ const { rateLimit } = require('express-rate-limit');
 const multer = require('multer');
 const pdfParse = require('pdf-parse');
 const { createJobService } = require('./jobs/service');
+const { parseSearchFilters, searchPostings } = require('./jobs/search');
+const { startLinkChecker } = require('./jobs/linkcheck');
 const { registerCareerOps } = require('./careerops/routes');
 const { registerPasswordReset } = require('./auth/passwordReset');
 const { registerProfileSources } = require('./profile/routes');
@@ -816,6 +818,28 @@ app.get('/api/jobs/recommendations', requireAuth, async (req, res) => {
     }
 });
 
+app.get('/api/jobs/search', requireAuth, asyncRoute(async (req, res) => {
+    await ready;
+    const filters = parseSearchFilters(req.query);
+    const [rolesResult, locationsResult, profileResult, resumeResult] = await Promise.all([
+        pool.query('SELECT role FROM job_roles WHERE username=$1', [req.jobUsername]),
+        pool.query('SELECT location FROM job_locations WHERE username=$1', [req.jobUsername]),
+        pool.query(
+            `SELECT work_style AS remote_pref,salary_min,salary_max,education_level,experience_years,
+                    employment_type,sponsorship,skills FROM job_profiles WHERE username=$1`,
+            [req.jobUsername]
+        ),
+        pool.query('SELECT resume_text FROM resumes WHERE username=$1', [req.jobUsername]),
+    ]);
+    const profile = profileResult.rows[0] || { remote_pref: 'any', education_level: 'any', employment_type: 'any', sponsorship: 'any', skills: '' };
+    const locations = locationsResult.rows.length ? locationsResult.rows : [{ location: null }];
+    const roles = rolesResult.rows.length ? rolesResult.rows : [{ role: '' }];
+    const preferences = roles.flatMap(role => locations.map(location => ({ ...profile, role: role.role, location: location.location })));
+    const remembered = careerOps ? await careerOps.rememberedSkills(req.jobUsername).catch(() => []) : [];
+    const resumeText = `${profile.skills || ''} ${remembered.join(' ')} ${resumeResult.rows[0]?.resume_text || ''}`.trim();
+    res.json(await searchPostings(pool, { username: req.jobUsername, filters, preferences, resumeText }));
+}));
+
 app.get('/api/jobs/status', requireAuth, asyncRoute(async (_req, res) => {
     await ready;
     const status = await jobService.status();
@@ -1474,9 +1498,11 @@ async function backgroundTick() {
 }
 const backgroundTimer = BACKGROUND_MINUTES > 0 && process.env.NODE_ENV !== 'test' ? setInterval(backgroundTick, BACKGROUND_MINUTES * 60000) : null;
 if (backgroundTimer) { backgroundTimer.unref(); setTimeout(backgroundTick, 30000).unref(); }
+const stopLinkChecker = process.env.NODE_ENV === 'test' ? () => {} : startLinkChecker(pool);
 
 async function shutdown() {
     if (backgroundTimer) clearInterval(backgroundTimer);
+    stopLinkChecker();
     jobService.stop();
     server.close(async () => { await pool.end(); process.exit(0); });
 }
