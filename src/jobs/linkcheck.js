@@ -21,7 +21,7 @@ async function checkPostingLinks(pool, { limit = 8, fetchImpl, lookup } = {}) {
         [limit]
     );
     const updates = [];
-    for (const row of rows) {
+    for (const row of rows.rows) {
         const target = row.job_url || row.apply_url;
         let status = 'unchecked';
         let finalUrl = target;

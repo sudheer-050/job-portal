@@ -30,7 +30,7 @@ services:
       CAREEROPS_AI_KEY: ${CAREEROPS_AI_KEY:-}
       CAREEROPS_AI_MODEL: ${CAREEROPS_AI_MODEL:-}
       CAREEROPS_AI_URL: ${CAREEROPS_AI_URL:-}
-      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://myhai.org}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://sudheerkumargandiboyana.com}
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_SECURE: ${SMTP_SECURE:-false}

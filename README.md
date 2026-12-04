@@ -13,9 +13,9 @@ public job APIs and employer applicant-tracking systems, then ranks them against
 each user's desired roles, location, work style, salary range, and private
 resume.
 
-**Live portal:** [myhai.org/jobs](https://myhai.org/jobs)
+**Live portal:** [sudheerkumargandiboyana.com/jobs](https://sudheerkumargandiboyana.com/jobs)
 
-**Versions & updates:** [myhai.org/jobs/updates](https://myhai.org/jobs/updates)
+**Versions & updates:** [sudheerkumargandiboyana.com/jobs/updates](https://sudheerkumargandiboyana.com/jobs/updates)
 
 ## Windows installer
 Download **Job-Portal-Setup-3.6.0.exe** from the [latest release](https://github.com/sudheer-050/job-portal/releases/latest). It needs [Docker Desktop](https://www.docker.com/products/docker-desktop/). The installer sets everything up, creates random secrets for your machine on first run, builds the app and opens it at http://localhost:3188. Use the Start menu entries to stop it or read its logs. Your data is kept in a Docker volume.
@@ -169,7 +169,7 @@ npm start
 
 Node.js 20 or newer and PostgreSQL 15 or newer are recommended.
 
-For the myhai.org production host, `docker-compose.production.yml` runs only the
+For the sudheerkumargandiboyana.com production host, `docker-compose.production.yml` runs only the
 standalone portal service, joins the existing production database and ingress
 networks, and exposes it internally as `job-portal-prod:3000`.
 

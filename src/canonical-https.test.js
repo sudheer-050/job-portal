@@ -1,9 +1,27 @@
 'use strict';
 const assert = require('node:assert/strict');
 const redirect = require('./canonical-https');
-for (const [hostname, protocol, expected] of [['myhai.org','http',true],['myhai.org','https',false],['localhost','http',false],['attacker.example','http',false],['myhai.org',undefined,false]]) {
-  let didRedirect=false,continued=false;
-  redirect({hostname,originalUrl:'/jobs/?query=engineer',get:()=>protocol},{redirect(status,url){didRedirect=true;assert.equal(status,308);assert.equal(url,'https://myhai.org/jobs/?query=engineer');}},()=>{continued=true;});
-  assert.equal(didRedirect,expected);assert.equal(continued,!expected);
+
+const cases = [
+  ['myhai.org', 'http', 'https://myhai.org/jobs/?query=engineer'],
+  ['sudheerkumargandiboyana.com', 'http', 'https://sudheerkumargandiboyana.com/jobs/?query=engineer'],
+  ['myhai.org', 'https', null],
+  ['sudheerkumargandiboyana.com', 'https', null],
+  ['localhost', 'http', null],
+  ['attacker.example', 'http', null],
+  ['myhai.org', undefined, null],
+];
+
+for (const [hostname, protocol, expected] of cases) {
+  let target = null;
+  let continued = false;
+  redirect(
+    { hostname, originalUrl: '/jobs/?query=engineer', get: () => protocol },
+    { redirect(status, url) { assert.equal(status, 308); target = url; } },
+    () => { continued = true; }
+  );
+  assert.equal(target, expected, hostname);
+  assert.equal(continued, expected === null);
 }
-console.log('5 HTTPS redirect checks passed');
+
+console.log(`${cases.length} HTTPS redirect checks passed`);
