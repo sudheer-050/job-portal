@@ -1,10 +1,31 @@
 # Release notes
 
-**Document version:** 3.6.0
+**Document version:** 3.7.0
 
 **Level:** Stable
 
-**Last reviewed:** 2026-11-08
+**Last reviewed:** 2026-12-04
+
+## 3.7.0 — Three apply modes, mass apply, and profile match sort
+
+Released 2026-12-04.
+
+### Apply with one of three choices
+
+Everywhere you can apply (job cards, the job detail, Applications, and Career Ops → Apply & track) the choice is exactly three buttons: **Career Ops**, **Regular resume**, and **Add skills**.
+
+- **Career Ops** is the existing path: tailored resume and cover letter, fact check, one-page rules, and Hagent review when it is configured. Automatic background rewrites stay on this mode only.
+- **Regular resume** sends the uploaded file byte for byte, with the same file name and type. There is no rewrite, no one-page trim, and no Career Ops rebuild. A short confirm names the file. The application records the resume version and the file hash. If no file is uploaded, the button is disabled.
+- **Add skills** appends only skills the posting asks for that the Skills section does not already list. The confirm lists them all ticked, and only the ones you leave ticked are added. Existing skills keep their text and order. No other section changes. The result is stored as a new resume version on that application; the uploaded original is left as it is. A resume with no Skills section gets a **Skills** heading at the end (the same heading the resume reader already understands) and every earlier line stays put. "Power BI" and "PowerBI" count as the same skill.
+- A posting that asks a question the portal has no approved answer for, or that needs a login, a CAPTCHA, or a submission connector, lands in **Needs you**. Nothing is guessed, and nothing is sent until you confirm.
+
+### Mass apply
+
+Select jobs with the checkboxes on the list. The bar shows the count and **Clear**. **Apply to selected** uses one mode for the whole batch (up to 25). Add skills shows one review of each job's missing skills, all pre-ticked. Career Ops in a batch behaves like Career Ops for one job. The batch runs on the server, so the browser does not have to stay open. A summary lists submitted, ready, needs you, skipped, and failed, with links, and one notification is sent when it finishes. Each application stores the batch id. Jobs already in the tracker are skipped.
+
+### Best match for my profile
+
+The listings sort stays **Newest** unless you choose **Best match for my profile**. That option ranks the full filtered set with the existing match score (title, skills, experience, and the rest of the profile), then paginates. The score is shown on each card. The choice is kept in the page address. Jobs that cannot be scored sit at the bottom. With no resume uploaded, the option is disabled.
 
 ## 3.6.0 — Recruiter-ready resumes and applications that rewrite themselves
 

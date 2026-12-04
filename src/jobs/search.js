@@ -7,7 +7,7 @@ const ROLE_TYPES = new Set(['ba', 'bi', 'data', 'other']);
 const WORKPLACES = new Set(['remote', 'hybrid', 'onsite', 'unknown']);
 const SPONSORSHIP = new Set(['available', 'unavailable', 'unknown']);
 const EMPLOYER_KINDS = new Set(['in_house', 'staffing', 'unknown']);
-const SORTS = new Set(['new', 'salary', 'match']);
+const SORTS = new Set(['new', 'salary', 'match', 'profile']);
 const POSTED_DAYS = new Set(['1', '7', '14', '30']);
 
 function cleanFilter(value, max = 80) {
@@ -109,6 +109,11 @@ const LIST_COLUMNS = `p.id, p.source, p.title, p.company, p.location, p.salary_m
 function buildListingQuery(filters, username) {
     const params = [];
     const where = sharedWhere(filters, params, username);
+    // Profile match is scored across every row the filters leave, then paginated in memory.
+    if (filters.sort === 'profile') {
+        const sql = `SELECT ${LIST_COLUMNS} FROM job_postings p WHERE ${where.join(' AND ')}`;
+        return { sql, params };
+    }
     const order = orderAndKeyset(filters, params, where);
     const limit = push(params, filters.sort === 'match' ? Math.min(400, Math.max(filters.limit, 150)) : filters.limit + 1);
     const sql = `SELECT ${LIST_COLUMNS} FROM job_postings p WHERE ${where.join(' AND ')} ${order} LIMIT ${limit}`;
@@ -169,6 +174,7 @@ function presentJob(row, scored) {
         summary: summarizeDescription(row.description),
         requirements: keyRequirements(row.description),
         matchScore: scored.matchScore,
+        matchScored: scored.matchScore != null,
         matchReasons: (scored.matchReasons || []).slice(0, 3),
         matchCategory: scored.matchCategory,
         preferenceMismatches: scored.preferenceMismatches || [],
@@ -176,6 +182,29 @@ function presentJob(row, scored) {
         isNew: Boolean(row.is_new),
         application: row.application_status ? { status: row.application_status, appliedAt: row.applied_at } : null,
     };
+}
+
+function compareProfile(a, b) {
+    const aScore = a.scored?.score;
+    const bScore = b.scored?.score;
+    const aMissing = aScore == null;
+    const bMissing = bScore == null;
+    if (aMissing !== bMissing) return aMissing ? 1 : -1;
+    if (!aMissing && aScore !== bScore) return bScore - aScore;
+    const aTime = new Date(a.sortAt || 0).getTime();
+    const bTime = new Date(b.sortAt || 0).getTime();
+    if (aTime !== bTime) return bTime - aTime;
+    if (a.row.id === b.row.id) return 0;
+    return a.row.id < b.row.id ? 1 : -1;
+}
+
+function isAfterProfile(item, cursor) {
+    const cursorItem = {
+        scored: { score: cursor.u ? null : cursor.m },
+        sortAt: cursor.t,
+        row: { id: cursor.id },
+    };
+    return compareProfile(cursorItem, item) < 0;
 }
 
 function bestScore(preferences, resumeText, job) {
@@ -198,6 +227,7 @@ async function searchPostings(pool, { username, filters, preferences, resumeText
     ]);
     const saved = new Set(savedResult.rows.map(row => row.job_id));
     const freshAfter = Date.now() - 3 * 24 * 60 * 60 * 1000;
+    const resumeOnFile = Boolean(String(resumeText || '').trim());
     let rows = rowsResult.rows.map(row => {
         const job = {
             title: row.title, description: row.description || '', location: row.location,
@@ -205,7 +235,9 @@ async function searchPostings(pool, { username, filters, preferences, resumeText
             salaryMin: row.salary_min, salaryMax: row.salary_max, postedAt: row.posted_at,
             company: row.company, metadata: {},
         };
-        const scored = bestScore(preferences, resumeText, job);
+        const scored = parsed.sort === 'profile' && !resumeOnFile
+            ? { score: null, reasons: [], isFullMatch: false, preferenceMismatches: [] }
+            : bestScore(preferences, resumeText, job);
         row.saved = saved.has(row.id);
         row.is_new = [row.first_seen_at, row.posted_at].some(value => value && new Date(value).getTime() >= freshAfter);
         return { row, scored, sortAt: row.posted_at || row.first_seen_at, salarySort: row.salary_max || row.salary_min || 0 };
@@ -216,6 +248,11 @@ async function searchPostings(pool, { username, filters, preferences, resumeText
         if (cursor && Number.isFinite(cursor.m)) {
             rows = rows.filter(item => item.scored.score < cursor.m || (item.scored.score === cursor.m && item.row.id < cursor.id));
         }
+    }
+    if (parsed.sort === 'profile') {
+        rows.sort(compareProfile);
+        const cursor = decodeCursor(parsed.cursor);
+        if (cursor && cursor.id) rows = rows.filter(item => isAfterProfile(item, cursor));
     }
     const pageSize = parsed.limit;
     const page = rows.slice(0, pageSize);
@@ -237,8 +274,10 @@ async function searchPostings(pool, { username, filters, preferences, resumeText
         t: last.sortAt ? new Date(last.sortAt).toISOString() : null,
         y: last.salarySort,
         m: last.scored.score,
+        u: last.scored.score == null ? 1 : 0,
     }) : null;
     return {
+        resumeOnFile,
         jobs: page.map(item => presentJob(item.row, {
             matchScore: item.scored.score,
             matchReasons: item.scored.reasons,
@@ -252,5 +291,5 @@ async function searchPostings(pool, { username, filters, preferences, resumeText
 }
 
 module.exports = {
-    buildFacetQuery, buildListingQuery, decodeCursor, encodeCursor, parseSearchFilters, presentJob, searchPostings, sharedWhere,
+    buildFacetQuery, buildListingQuery, compareProfile, decodeCursor, encodeCursor, parseSearchFilters, presentJob, searchPostings, sharedWhere,
 };

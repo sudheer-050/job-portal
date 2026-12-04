@@ -303,11 +303,17 @@
                             <label class="check-row" for="filterHasSalary"><input id="filterHasSalary" type="checkbox"> Has salary</label>
                             <label class="check-row" for="filterHideApplied"><input id="filterHideApplied" type="checkbox" checked> Hide applied</label>
                             <label class="sr-only" for="filterSort">Sort</label>
-                            <select id="filterSort"><option value="new">Newest</option><option value="match">Best match</option><option value="salary">Highest salary</option></select>
+                            <select id="filterSort"><option value="new">Newest</option><option value="match">Best match</option><option value="profile">Best match for my profile</option><option value="salary">Highest salary</option></select>
                         </div>
                         <p class="source-status" id="sourceStatus">Checking job sources…</p>
                         <p class="source-status" id="discoverFacets"></p>
                     </div>
+                    <div id="selectionBar" class="selection-bar" hidden>
+                        <strong id="selectionCount">0 selected</strong>
+                        <button type="button" class="btn btn-ghost btn-small" id="selectionClear">Clear</button>
+                        <button type="button" class="btn btn-primary btn-small" id="selectionApply">Apply to selected</button>
+                    </div>
+                    <div id="batchSummary" class="batch-summary" hidden></div>
                     <div class="discover-split" id="discoverSplit">
                         <div id="recsContainer" class="discover-list" role="list"></div>
                         <aside id="jobDetail" class="discover-detail" aria-live="polite"><div class="empty-state">Select a job to see the posting.</div></aside>
@@ -454,7 +460,7 @@
             document.getElementById('workspaceViewTitle').textContent = title;
             document.getElementById('workspaceViewSubtitle').textContent = subtitle;
             document.getElementById('featureGrid').hidden = !['discover','focus','profile','schedule'].includes(view);
-            if (updateHash) history.replaceState(null,'',`#${VIEW_TO_HASH[view]}`);
+            if (updateHash) history.replaceState(null,'',`${location.pathname}${location.search}#${VIEW_TO_HASH[view]}`);
             if (matchMedia('(max-width: 860px)').matches) {
                 appShell.classList.add('menu-collapsed');
                 workspaceMenuToggle.setAttribute('aria-expanded','false');
@@ -480,10 +486,14 @@
             const avatar = document.getElementById('userAvatar');
             avatar.textContent = username.charAt(0).toUpperCase();
             avatar.style.background = colorForName(username);
+            const sortFromUrl = new URLSearchParams(location.search).get('sort');
+            if (['new', 'match', 'salary', 'profile'].includes(sortFromUrl)) document.getElementById('filterSort').value = sortFromUrl;
             setWorkspaceView(workspaceViewFromHash(), false);
             loadProfile();
             loadResumeStatus();
             loadRecommendations();
+            const savedBatch = sessionStorage.getItem('jp-batch');
+            if (savedBatch) watchBatch(savedBatch);
             loadSourceStatus();
             loadApplications();
             loadMessages();
@@ -633,9 +643,21 @@
         const resumeStatus = document.getElementById('resumeStatus');
         const resumeError = document.getElementById('resumeError');
 
+        let currentResume = null;
+        function syncProfileSortOption() {
+            const option = document.querySelector('#filterSort option[value="profile"]');
+            if (!option) return;
+            const hasResume = !!(currentResume && currentResume.length);
+            option.disabled = !hasResume;
+            option.textContent = hasResume ? 'Best match for my profile' : 'Best match for my profile — upload a resume first';
+            option.title = hasResume ? '' : 'Upload your resume first';
+            if (!hasResume && document.getElementById('filterSort').value === 'profile') document.getElementById('filterSort').value = 'new';
+        }
         async function loadResumeStatus() {
             try {
                 const data = await api('/api/jobs/resume');
+                currentResume = data.resume || null;
+                syncProfileSortOption();
                 if (data.resume) {
                     resumeStatus.innerHTML = `${ICON_CHECK}<span>Resume v${data.resume.version || 1} on file${data.resume.originalFilename ? ' (' + escapeHtml(data.resume.originalFilename) + ')' : ''} — ${data.resume.length.toLocaleString()} characters</span>`;
                     resumeStatus.classList.add('has-resume');
@@ -643,6 +665,8 @@
                     resumeStatus.innerHTML = '<span>No resume uploaded yet.</span>';
                     resumeStatus.classList.remove('has-resume');
                 }
+                if (document.getElementById('filterSort').value === 'profile' && !(currentResume && currentResume.length)) loadRecommendations();
+                else if (typeof renderRows === 'function' && discoverJobs.length) renderRows(discoverJobs);
             } catch (err) { /* ignore */ }
         }
 
@@ -907,7 +931,7 @@
                 ${needsYou.length ? `<div class="improve-need"><div class="improve-title">What I need from you</div>${needsYou.join('')}</div>` : ''}
                 ${edits.length ? `<div class="improve-need"><div class="improve-title">What to add or change in your resume</div>${edits.join('')}<div class="source-status">I cannot invent these for you. Update your resume file under Profile &amp; resume, upload it again, then press <strong>Rebuild with everything I know</strong>.</div></div>` : ''}
                 ${!needsYou.length && !edits.length ? '<div class="source-status">Nothing more can be added honestly. This is the best this resume can do for this job.</div>' : ''}
-                <div><button type="button" class="btn btn-ghost btn-small" data-app-rebuild="${item.id}">Rebuild with everything I know</button></div>
+                ${item.apply_mode === 'regular' || item.apply_mode === 'add_skills' ? '' : `<div><button type="button" class="btn btn-ghost btn-small" data-app-rebuild="${item.id}">Rebuild with everything I know</button></div>`}
             </div>`;
         }
 
@@ -948,17 +972,18 @@
                     ${missingSkillsBlock(item)}
                     ${item.status !== 'applied' && improveOpen[item.job_id] ? improvePanel(item) : ''}
                     ${item.error ? `<div class="error-msg" style="display:block">${escapeHtml(item.error)}</div>` : ''}
-                    ${item.status === 'ready_to_submit' ? '<div class="source-status">Ready: open the employer page, submit with the prepared resume and cover letter, then press <strong>Mark applied</strong>.</div>' : ''}
+                    ${item.status === 'ready_to_submit' ? `<div class="source-status">${item.apply_mode === 'regular' ? `Ready: your file ${escapeHtml(item.resume_filename || 'resume')} is attached unchanged${item.resume_hash ? ` (${escapeHtml(item.resume_hash.slice(0, 12))})` : ''}.` : item.apply_mode === 'add_skills' ? `Ready: resume version ${item.resume_version || ''} adds only the skills you confirmed.` : 'Ready: open the employer page, submit with the prepared resume and cover letter, then press <strong>Mark applied</strong>.'}</div>` : ''}
                     ${item.requires_login ? '<div class="source-status">Your login is required on the employer portal.</div>' : ''}
                     ${(() => { try { const notes = JSON.parse(item.quality_notes || '{}'); return notes.rewrittenFrom ? `<div class="source-status">Rewritten automatically by Career Ops because ${escapeHtml(notes.rewrittenFrom.reason || 'it needed changes')}. The new resume passed the fact check; review it before you apply.</div>` : ''; } catch (_) { return ''; } })()}
                     ${String(item.quality_notes || '').startsWith('{"source":"career-ops"') ? '<div class="source-status">Prepared by Career Ops: resume and cover letter are drafts for you to review. Nothing is sent until you apply on the employer\x27s site.</div>' : ''}
                     <div class="application-actions">
                         ${item.coHasResume ? `<a class="btn btn-ghost" href="/api/jobs/careerops/resume/${encodeURIComponent(item.job_id)}/html" target="_blank" rel="noopener">Print-ready resume</a>` : ''}
-                        ${item.tailored_resume ? downloadMenu(`Download resume v${item.resume_version || 1}${item.resumePages ? ` &middot; ${item.resumePages} page${item.resumePages === 1 ? '' : 's'}` : ''}`, `/api/jobs/applications/${item.id}/resume`) : ''}
+                        ${item.tailored_resume ? downloadMenu(`Download resume v${item.resume_version || 1}${item.resumePages ? ` &middot; ${item.resumePages} page${item.resumePages === 1 ? '' : 's'}` : ''}`, `/api/jobs/applications/${item.id}/resume`) : ((item.apply_mode === 'regular' || item.apply_mode === 'add_skills') ? `<a class="btn btn-ghost" href="/api/jobs/applications/${item.id}/resume">Download resume</a>` : '')}
                         ${item.cover_letter ? downloadMenu(`Download cover letter v${item.cover_letter_version || 1}`, `/api/jobs/applications/${item.id}/cover-letter`) : ''}
                         <a class="btn btn-ghost" href="${escapeHtml(item.applyUrl)}" target="_blank" rel="noopener noreferrer">Open application / track</a>
                         ${item.status !== 'applied' ? `<button type="button" class="btn btn-ghost" data-app-improve="${escapeHtml(item.job_id)}" aria-expanded="${improveOpen[item.job_id] ? 'true' : 'false'}">${improveOpen[item.job_id] ? 'Hide' : 'How to improve this score'}</button>` : ''}
-                        ${item.status === 'needs_review' || (item.resumePages > 1 && item.status !== 'applied') ? `<button type="button" class="btn btn-ghost" data-app-rewrite="${item.id}" title="Replace this draft with a fact-checked Career Ops one">Rewrite with Career Ops</button>` : ''}
+                        ${item.apply_mode === 'regular' || item.apply_mode === 'add_skills' ? '' : (item.status === 'needs_review' || (item.resumePages > 1 && item.status !== 'applied') ? `<button type="button" class="btn btn-ghost" data-app-rewrite="${item.id}" title="Replace this draft with a fact-checked Career Ops one">Rewrite with Career Ops</button>` : '')}
+                        ${applyModeChoices(item)}
                         ${item.status === 'ready_to_submit' || item.status === 'action_required' ? `<button class="btn btn-primary" data-mark-applied="${item.id}" title="Use this after you have submitted the application on the employer's site">Mark applied</button>` : ''}
                         ${item.status === 'ready_to_submit' && autoApplyReady ? `<button class="btn btn-ghost" data-submit-application="${item.id}">Submit now</button>` : ''}
                     </div>
@@ -1121,6 +1146,14 @@
             }
             const goApplications = event.target.closest('[data-go-applications]');
             if (goApplications) { const nav = document.querySelector('[data-workspace-target="applications"]'); if (nav) nav.click(); return; }
+            const modeButton = event.target.closest('[data-apply-mode]');
+            if (modeButton) {
+                modeButton.disabled = true;
+                try { await startSingleApply(modeButton.dataset.applyMode, modeButton.dataset.applyJob); }
+                catch (err) { alert(err.message); }
+                modeButton.disabled = false;
+                return;
+            }
             const button = event.target.closest('[data-tailor-job]');
             if (!button) return;
             button.disabled = true;
@@ -1159,6 +1192,7 @@
             return 'match-low';
         }
         const discoverJobs = [];
+        const selectedJobs = new Set();
         let discoverCursor = null;
         let selectedJobId = null;
         const jobDetail = document.getElementById('jobDetail');
@@ -1254,7 +1288,7 @@
                     <button class="btn btn-ghost btn-small" data-save-job="${escapeHtml(job.id)}">${job.saved ? 'Saved' : 'Save'}</button>
                     <button class="btn btn-ghost btn-small" data-focus-job="${escapeHtml(job.id)}">Focus</button>
                     <button class="btn btn-ghost btn-small" data-hide-job="${escapeHtml(job.id)}">Hide</button>
-                    ${job.application ? '' : `<button class="btn btn-ghost btn-small" data-tailor-job="${escapeHtml(job.id)}">Tailor &amp; apply</button>`}
+                    ${job.application ? `<button type="button" class="btn btn-ghost btn-small" data-go-applications>View application</button>` : applyChoiceHtml(job.id)}
                 </div>
                 ${button}`;
         }
@@ -1271,6 +1305,9 @@
                         <h3>${escapeHtml(job.title || '')}</h3>
                         <div class="company">${escapeHtml(job.company || 'Company not listed')}</div>
                         <div class="discover-meta">${escapeHtml(job.location || 'Location not listed')}${job.remote ? ' · Remote' : ''} · ${escapeHtml(sponsorLabel(job.sponsorshipStatus))} · ${escapeHtml(money(job))}</div>
+                        ${readDiscoverFilters().sort === 'profile' ? `<div class="source-status">${job.matchScored ? `Match ${job.matchScore} for your profile` : 'Not scored'}</div>` : ''}
+                        <label class="discover-check"><input type="checkbox" data-select-job="${escapeHtml(job.id)}" ${selectedJobs.has(job.id) ? 'checked' : ''} aria-label="Select ${escapeHtml(job.title || 'job')}"> Select</label>
+                        ${job.application ? `<button type="button" class="btn btn-ghost btn-small" data-go-applications>View application</button>` : applyChoiceHtml(job.id)}
                     </div>
                 </article>`).join('') + (discoverCursor ? '<button type="button" class="btn btn-ghost" id="discoverMore">Load more</button>' : '');
             renderDetail(jobs.find(job => job.id === selectedJobId) || jobs[0]);
@@ -1280,7 +1317,15 @@
             if (!facets) { line.textContent = ''; return; }
             line.textContent = `BA ${facets.role_ba || 0} · BI ${facets.role_bi || 0} · Data ${facets.role_data || 0} · Remote ${facets.workplace_remote || 0} · Sponsors ${facets.sponsor_available || 0} · Will not sponsor ${facets.sponsor_unavailable || 0}`;
         }
+        function persistSort() {
+            const url = new URL(location.href);
+            const sort = document.getElementById('filterSort').value;
+            if (!sort || sort === 'new') url.searchParams.delete('sort');
+            else url.searchParams.set('sort', sort);
+            history.replaceState(null, '', url.pathname + url.search + url.hash);
+        }
         async function loadRecommendations(options = {}) {
+            persistSort();
             const append = Boolean(options.append);
             if (!append) {
                 discoverCursor = null;
@@ -1313,7 +1358,7 @@
             if (event.target.closest('#discoverMore')) { loadRecommendations({ append: true }); return; }
             if (event.target.closest('#discoverRetry')) { loadRecommendations(); return; }
             const row = event.target.closest('[data-job-id]');
-            if (!row || event.target.closest('button, a')) return;
+            if (!row || event.target.closest('button, a, input, label, .apply-choices')) return;
             selectedJobId = row.dataset.jobId;
             discoverSplit.classList.add('is-detail');
             renderRows(discoverJobs);
@@ -1330,6 +1375,184 @@
             document.getElementById(id).addEventListener('change', () => loadRecommendations());
         });
         refreshBtn.addEventListener('click', () => loadRecommendations());
+
+        function resumeFileReason() {
+            if (!currentResume) return 'Upload your resume first.';
+            if (!currentResume.hasFile) return 'Upload a resume file first.';
+            return '';
+        }
+        function applyChoiceHtml(jobId) {
+            const fileReason = resumeFileReason();
+            const textReason = currentResume ? '' : 'Upload your resume first.';
+            const dis = reason => reason ? `disabled title="${escapeHtml(reason)}"` : '';
+            return `<div class="apply-choices" role="group" aria-label="Apply">
+                <button type="button" class="btn btn-primary btn-small" data-tailor-job="${escapeHtml(jobId)}">Career Ops</button>
+                <button type="button" class="btn btn-ghost btn-small" data-apply-mode="regular" data-apply-job="${escapeHtml(jobId)}" ${dis(fileReason)}>Regular resume</button>
+                <button type="button" class="btn btn-ghost btn-small" data-apply-mode="add_skills" data-apply-job="${escapeHtml(jobId)}" ${dis(textReason)}>Add skills</button>
+            </div>`;
+        }
+        function applyModeChoices(item) {
+            const mode = item.apply_mode || 'career_ops';
+            const labels = { career_ops: 'Career Ops', regular: 'Regular resume', add_skills: 'Add skills' };
+            return `<div class="apply-choices" role="group" aria-label="Apply mode">${['career_ops', 'regular', 'add_skills'].map(key => {
+                const on = mode === key;
+                return `<button type="button" class="btn ${on ? 'btn-primary' : 'btn-ghost'} btn-small" disabled aria-pressed="${on}" title="${on ? 'This application uses ' + labels[key] : 'Already started'}">${labels[key]}</button>`;
+            }).join('')}</div>${item.resume_hash ? `<div class="source-status">Resume ${escapeHtml(item.resume_filename || '')} · ${escapeHtml(String(item.resume_hash).slice(0, 12))}${item.batch_id ? ` · batch ${escapeHtml(String(item.batch_id).slice(0, 8))}` : ''}</div>` : ''}`;
+        }
+        function updateSelectionBar() {
+            const bar = document.getElementById('selectionBar');
+            bar.hidden = selectedJobs.size === 0;
+            document.getElementById('selectionCount').textContent = `${selectedJobs.size} selected`;
+        }
+        function askDialog(html, confirmText) {
+            return new Promise(resolve => {
+                const root = document.createElement('div');
+                root.className = 'apply-dialog';
+                root.innerHTML = `<div class="apply-panel" role="dialog" aria-modal="true">${html}<div class="apply-actions"><button type="button" class="btn btn-ghost" data-act="cancel">Cancel</button><button type="button" class="btn btn-primary" data-act="ok">${confirmText || 'Confirm'}</button></div></div>`;
+                document.body.appendChild(root);
+                const close = value => { root.remove(); resolve(value); };
+                root.addEventListener('click', event => {
+                    if (event.target === root || event.target.closest('[data-act="cancel"]')) close(null);
+                    else if (event.target.closest('[data-act="ok"]')) close(root.querySelector('.apply-panel'));
+                });
+                root.querySelector('[data-act="cancel"]').focus();
+            });
+        }
+        async function chooseMode(intro) {
+            const fileReason = resumeFileReason();
+            const textReason = currentResume ? '' : 'Upload your resume first.';
+            const panel = await askDialog(`<h2>Apply</h2><p>${intro}</p>
+                <label class="discover-check"><input type="radio" name="batchMode" value="career_ops"> Career Ops</label>
+                <label class="discover-check"><input type="radio" name="batchMode" value="regular" ${fileReason ? 'disabled' : ''}> Regular resume${fileReason ? ` — ${escapeHtml(fileReason)}` : ''}</label>
+                <label class="discover-check"><input type="radio" name="batchMode" value="add_skills" ${textReason ? 'disabled' : ''}> Add skills${textReason ? ` — ${escapeHtml(textReason)}` : ''}</label>`, 'Continue');
+            if (!panel) return null;
+            const picked = panel.querySelector('input[name="batchMode"]:checked');
+            return picked ? picked.value : null;
+        }
+        function renderBatch(data) {
+            const counts = data.counts || {};
+            const rows = (data.items || []).map(item => {
+                const label = item.outcome === 'needs_you' ? 'needs you' : item.outcome;
+                const app = item.applicationId ? `<a href="#applications">Application</a>` : '';
+                const posting = item.applyUrl ? `<a href="${escapeHtml(item.applyUrl)}" target="_blank" rel="noopener noreferrer">Posting</a>` : '';
+                return `<li><strong>${escapeHtml(item.title || item.jobId)}</strong> — ${escapeHtml(label)}${item.detail ? ` · ${escapeHtml(item.detail)}` : ''} ${app} ${posting}</li>`;
+            }).join('');
+            return `<strong>Batch ${data.status === 'done' ? 'finished' : 'in progress'}</strong>
+                <div class="source-status">${counts.submitted || 0} submitted · ${counts.ready || 0} ready · ${counts.needs_you || 0} need you · ${counts.skipped || 0} skipped · ${counts.failed || 0} failed${counts.preparing ? ` · ${counts.preparing} preparing` : ''}</div>
+                <ul>${rows || '<li>Working…</li>'}</ul>`;
+        }
+        async function watchBatch(batchId) {
+            sessionStorage.setItem('jp-batch', batchId);
+            const box = document.getElementById('batchSummary');
+            box.hidden = false;
+            const tick = async () => {
+                try {
+                    const data = await api(`/api/jobs/applications/batches/${encodeURIComponent(batchId)}`);
+                    box.innerHTML = renderBatch(data);
+                    if (data.status !== 'done') setTimeout(tick, 2000);
+                    else { loadApplications(); loadDashboard(); loadRecommendations(); }
+                } catch (err) { box.innerHTML = `<span class="source-status">${escapeHtml(err.message)}</span>`; }
+            };
+            tick();
+        }
+        async function confirmAddSkills(jobIds) {
+            const preview = await api('/api/jobs/applications/batch/preview', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jobIds }) });
+            const blocks = (preview.jobs || []).map(job => {
+                const skills = job.missing || [];
+                const list = skills.length
+                    ? skills.map(skill => `<label><input type="checkbox" data-skill-job="${escapeHtml(job.jobId)}" value="${escapeHtml(skill)}" checked> ${escapeHtml(skill)}</label>`).join('')
+                    : '<p class="source-status">No missing skills. Nothing will be added.</p>';
+                return `<div class="skill-job"><strong>${escapeHtml(job.title || job.jobId)}</strong>${job.company ? `<div class="source-status">${escapeHtml(job.company)}</div>` : ''}${list}</div>`;
+            }).join('');
+            const panel = await askDialog(`<h2>Add skills</h2><p>These skills are missing from your Skills section. Untick any you do not have. Only ticked skills are added. Nothing else in the resume changes.</p>${blocks}`, 'Apply');
+            if (!panel) return null;
+            const skillsByJob = {};
+            jobIds.forEach(id => { skillsByJob[id] = []; });
+            panel.querySelectorAll('input[data-skill-job]:checked').forEach(box => {
+                const id = box.dataset.skillJob;
+                skillsByJob[id] = skillsByJob[id] || [];
+                skillsByJob[id].push(box.value);
+            });
+            return skillsByJob;
+        }
+        async function startDirect(mode, jobId, skills) {
+            return api('/api/jobs/applications/direct', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jobId, mode, skills }) });
+        }
+        async function startSingleApply(mode, jobId) {
+            if (mode === 'regular') {
+                const name = currentResume && currentResume.originalFilename ? currentResume.originalFilename : 'your uploaded resume';
+                if (!window.confirm(`Submit "${name}" exactly as stored? The file is not rewritten.`)) return;
+                await startDirect('regular', jobId);
+            } else if (mode === 'add_skills') {
+                const skillsByJob = await confirmAddSkills([jobId]);
+                if (!skillsByJob) return;
+                await startDirect('add_skills', jobId, skillsByJob[jobId] || []);
+            }
+            loadApplications();
+            loadDashboard();
+            loadRecommendations();
+        }
+        async function startBatchApply() {
+            const jobIds = [...selectedJobs];
+            if (!jobIds.length) return;
+            if (jobIds.length > 25) { alert('Select at most 25 jobs at a time.'); return; }
+            const mode = await chooseMode(`${jobIds.length} job${jobIds.length === 1 ? '' : 's'} selected. Pick one mode for all of them.`);
+            if (!mode) return;
+            if (mode === 'regular') {
+                const reason = resumeFileReason();
+                if (reason) { alert(reason); return; }
+                const name = currentResume.originalFilename || 'your uploaded resume';
+                if (!window.confirm(`Submit "${name}" exactly as stored for ${jobIds.length} jobs? The file is not rewritten.`)) return;
+            }
+            if (mode === 'add_skills' && !currentResume) { alert('Upload your resume first.'); return; }
+            let skillsByJob = {};
+            if (mode === 'add_skills') {
+                skillsByJob = await confirmAddSkills(jobIds);
+                if (!skillsByJob) return;
+            }
+            const started = await api('/api/jobs/applications/batch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jobIds, mode, skillsByJob }) });
+            selectedJobs.clear();
+            updateSelectionBar();
+            document.querySelectorAll('[data-select-job]').forEach(box => { box.checked = false; });
+            watchBatch(started.batchId);
+        }
+        window.portalApply = async function (opts) {
+            const mode = opts.mode;
+            let jobId = opts.jobId || '';
+            const body = Object.assign({}, opts.paste || {});
+            if (mode === 'regular') {
+                const reason = resumeFileReason();
+                if (reason) { alert(reason); return; }
+                const name = currentResume.originalFilename || 'your uploaded resume';
+                if (!window.confirm(`Submit "${name}" exactly as stored? The file is not rewritten.`)) return;
+                if (jobId) await startDirect('regular', jobId);
+                else await api('/api/jobs/applications/direct', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({}, body, { mode: 'regular' })) });
+            } else if (mode === 'add_skills') {
+                if (!jobId) {
+                    const preview = await api('/api/jobs/applications/batch/preview', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({}, body, { jobIds: [] })) });
+                    jobId = preview.jobs && preview.jobs[0] ? preview.jobs[0].jobId : '';
+                }
+                if (!jobId) throw new Error('Provide a job to apply to.');
+                const skillsByJob = await confirmAddSkills([jobId]);
+                if (!skillsByJob) return;
+                await startDirect('add_skills', jobId, skillsByJob[jobId] || []);
+            }
+            loadApplications();
+            loadDashboard();
+        };
+        document.getElementById('selectionClear').addEventListener('click', () => {
+            selectedJobs.clear();
+            updateSelectionBar();
+            document.querySelectorAll('[data-select-job]').forEach(box => { box.checked = false; });
+        });
+        document.getElementById('selectionApply').addEventListener('click', () => { startBatchApply().catch(err => alert(err.message)); });
+        recsContainer.addEventListener('change', event => {
+            const box = event.target.closest('[data-select-job]');
+            if (!box) return;
+            if (box.checked) selectedJobs.add(box.dataset.selectJob);
+            else selectedJobs.delete(box.dataset.selectJob);
+            updateSelectionBar();
+        });
     </script>
     <script src="/jobs/forgot.js"></script>
     <script src="/jobs/careerops.js"></script>

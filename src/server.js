@@ -1,5 +1,6 @@
 'use strict';
 
+const crypto = require('node:crypto');
 const path = require('path');
 const express = require('express');
 const { Pool } = require('pg');
@@ -12,7 +13,11 @@ const pdfParse = require('pdf-parse');
 const { createJobService } = require('./jobs/service');
 const { parseSearchFilters, searchPostings } = require('./jobs/search');
 const { startLinkChecker } = require('./jobs/linkcheck');
-const { registerCareerOps } = require('./careerops/routes');
+const { registerCareerOps, pastedJob } = require('./careerops/routes');
+const {
+    BATCH_CAP, allowsCareerOpsRewrite, applyToJob, resumeAttachment, runBatch, sha256Buffer,
+    previewMissingSkills,
+} = require('./apply/direct');
 const { registerPasswordReset } = require('./auth/passwordReset');
 const { registerProfileSources } = require('./profile/routes');
 const { version: APP_VERSION } = require('../package.json');
@@ -101,6 +106,22 @@ const ready = (async () => {
             uploaded_at TIMESTAMPTZ NOT NULL DEFAULT now()
         );
         ALTER TABLE resumes ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1;
+        ALTER TABLE resumes ADD COLUMN IF NOT EXISTS file_bytes BYTEA;
+        ALTER TABLE resumes ADD COLUMN IF NOT EXISTS content_type TEXT;
+        ALTER TABLE resumes ADD COLUMN IF NOT EXISTS content_hash TEXT;
+        CREATE TABLE IF NOT EXISTS resume_versions (
+            id BIGSERIAL PRIMARY KEY,
+            username VARCHAR(20) NOT NULL REFERENCES job_users(username) ON DELETE CASCADE,
+            version INTEGER NOT NULL,
+            resume_text TEXT NOT NULL,
+            original_filename TEXT,
+            content_type TEXT,
+            content_hash TEXT,
+            file_bytes BYTEA,
+            kind VARCHAR(24) NOT NULL DEFAULT 'upload',
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        );
+        CREATE INDEX IF NOT EXISTS resume_versions_user_idx ON resume_versions (username, created_at DESC);
         ALTER TABLE job_profiles ADD COLUMN IF NOT EXISTS full_name TEXT;
         ALTER TABLE job_profiles ADD COLUMN IF NOT EXISTS phone TEXT;
         ALTER TABLE job_profiles ADD COLUMN IF NOT EXISTS city TEXT;
@@ -157,6 +178,30 @@ const ready = (async () => {
         ALTER TABLE job_applications ADD COLUMN IF NOT EXISTS confirmation_reference TEXT;
         ALTER TABLE job_applications ADD COLUMN IF NOT EXISTS resume_version INTEGER NOT NULL DEFAULT 1;
         ALTER TABLE job_applications ADD COLUMN IF NOT EXISTS cover_letter_version INTEGER NOT NULL DEFAULT 1;
+        ALTER TABLE job_applications ADD COLUMN IF NOT EXISTS apply_mode VARCHAR(24);
+        ALTER TABLE job_applications ADD COLUMN IF NOT EXISTS resume_hash TEXT;
+        ALTER TABLE job_applications ADD COLUMN IF NOT EXISTS resume_version_id BIGINT;
+        ALTER TABLE job_applications ADD COLUMN IF NOT EXISTS batch_id TEXT;
+        ALTER TABLE job_applications ADD COLUMN IF NOT EXISTS resume_filename TEXT;
+        CREATE TABLE IF NOT EXISTS application_batches (
+            id TEXT PRIMARY KEY,
+            username VARCHAR(20) NOT NULL REFERENCES job_users(username) ON DELETE CASCADE,
+            mode VARCHAR(24) NOT NULL,
+            status VARCHAR(16) NOT NULL DEFAULT 'running',
+            job_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+            skills_by_job JSONB NOT NULL DEFAULT '{}'::jsonb,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            finished_at TIMESTAMPTZ
+        );
+        CREATE TABLE IF NOT EXISTS application_batch_items (
+            id BIGSERIAL PRIMARY KEY,
+            batch_id TEXT NOT NULL REFERENCES application_batches(id) ON DELETE CASCADE,
+            job_id TEXT NOT NULL,
+            outcome VARCHAR(24) NOT NULL,
+            application_id INTEGER,
+            detail TEXT,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        );
         CREATE INDEX IF NOT EXISTS job_applications_user_status_idx
             ON job_applications (username, status, updated_at DESC);
         CREATE TABLE IF NOT EXISTS job_application_events (
@@ -438,6 +483,20 @@ async function notifyUser(username, kind, title, body = null, link = null) {
     );
 }
 
+async function submissionDocuments(application) {
+    if (application.apply_mode === 'regular' || application.apply_mode === 'add_skills') {
+        const snap = await pool.query(
+            `SELECT file_bytes, original_filename, content_type, content_hash
+             FROM resume_versions WHERE id=$1 AND username=$2`,
+            [application.resume_version_id, application.username]
+        );
+        const attachment = snap.rows[0] ? resumeAttachment(snap.rows[0]) : null;
+        if (!attachment) throw Object.assign(new Error('The stored resume file is missing.'), { statusCode: 409 });
+        return { resumeFile: attachment, coverLetter: null };
+    }
+    return { resumeMarkdown: application.tailored_resume, coverLetter: application.cover_letter };
+}
+
 async function submitApplication(applicationId, username) {
     const result = await pool.query(
         `SELECT a.*,p.title,p.company,p.location,p.apply_url,p.description,p.source,
@@ -477,7 +536,7 @@ async function submitApplication(applicationId, username) {
                 candidate: { fullName: application.full_name, email: application.email, phone: application.phone, city: application.city,
                     state: application.state, linkedInUrl: application.linkedin_url, portfolioUrl: application.portfolio_url,
                     workAuthorization: application.work_authorization },
-                documents: { resumeMarkdown: application.tailored_resume, coverLetter: application.cover_letter },
+                documents: await submissionDocuments(application),
             }),
             signal: AbortSignal.timeout(120000),
         });
@@ -573,7 +632,7 @@ app.get('/api/jobs/meta', (_req, res) => res.json({
     name: 'Job Portal',
     version: APP_VERSION,
     level: 'stable',
-    releasedAt: '2026-11-06',
+    releasedAt: '2026-12-04',
     documents: [
         { name: 'Product guide', version: APP_VERSION, level: 'stable', path: '/jobs#profile' },
         { name: 'Release notes', version: APP_VERSION, level: 'stable', path: '/jobs/updates' },
@@ -751,20 +810,32 @@ app.post('/api/jobs/resume', requireAuth, resumeUpload.single('resume'), async (
     try {
         let text = String(req.body?.resumeText || '').trim();
         let filename = null;
+        let fileBytes = null;
+        let contentType = null;
         if (req.file) {
             if (req.file.mimetype !== 'application/pdf') return res.status(400).json({ error: 'Only PDF resumes are accepted.' });
-            text = String((await pdfParse(req.file.buffer)).text || '').trim();
+            fileBytes = Buffer.from(req.file.buffer);
+            contentType = req.file.mimetype;
+            text = String((await pdfParse(fileBytes)).text || '').trim();
             filename = path.basename(req.file.originalname).slice(0, 255);
         }
         if (!text) return res.status(400).json({ error: 'The resume contains no readable text.' });
         if (text.length > 200000) return res.status(400).json({ error: 'Resume text is too long.' });
-        await pool.query(
-            `INSERT INTO resumes (username,resume_text,original_filename,version) VALUES ($1,$2,$3,1)
+        const contentHash = fileBytes ? sha256Buffer(fileBytes) : null;
+        const saved = await pool.query(
+            `INSERT INTO resumes (username,resume_text,original_filename,version,file_bytes,content_type,content_hash)
+             VALUES ($1,$2,$3,1,$4,$5,$6)
              ON CONFLICT (username) DO UPDATE SET resume_text=$2,original_filename=$3,
-                 version=resumes.version+1,uploaded_at=now()`,
-            [req.jobUsername, text, filename]
+                 version=resumes.version+1,uploaded_at=now(),file_bytes=$4,content_type=$5,content_hash=$6
+             RETURNING version`,
+            [req.jobUsername, text, filename, fileBytes, contentType, contentHash]
         );
-        res.json({ ok: true, length: text.length });
+        await pool.query(
+            `INSERT INTO resume_versions (username,version,resume_text,original_filename,content_type,content_hash,file_bytes,kind)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,'upload')`,
+            [req.jobUsername, saved.rows[0].version, text, filename, contentType, contentHash, fileBytes]
+        );
+        res.json({ ok: true, length: text.length, hasFile: Boolean(fileBytes) });
     } catch (error) {
         console.error('resume upload failed:', error.message);
         res.status(400).json({ error: 'Unable to read that resume.' });
@@ -773,7 +844,9 @@ app.post('/api/jobs/resume', requireAuth, resumeUpload.single('resume'), async (
 
 app.get('/api/jobs/resume', requireAuth, asyncRoute(async (req, res) => {
     const result = await pool.query(
-        'SELECT original_filename AS "originalFilename",version,uploaded_at AS "uploadedAt",length(resume_text)::int AS length FROM resumes WHERE username=$1',
+        `SELECT original_filename AS "originalFilename",version,uploaded_at AS "uploadedAt",
+                length(resume_text)::int AS length,(file_bytes IS NOT NULL) AS "hasFile",content_type AS "contentType"
+         FROM resumes WHERE username=$1`,
         [req.jobUsername]
     );
     res.json({ resume: result.rows[0] || null });
@@ -855,45 +928,181 @@ app.get('/api/jobs/status', requireAuth, asyncRoute(async (_req, res) => {
     });
 }));
 
-app.post('/api/jobs/applications', requireAuth, asyncRoute(async (req, res) => {
+function applyContext() {
+    return {
+        pool, recordApplicationEvent, notifyUser, submitApplication,
+        startCareerOps: (username, jobId) => startCareerOpsApplication(username, jobId),
+    };
+}
+
+async function startCareerOpsApplication(username, jobId) {
     if (!(HAGENT_URL && HAGENT_TOKEN && HAGENT_PROJECT_ID && HAGENT_RECRUITER_AGENT_ID && HAGENT_REVIEWER_AGENT_ID)) {
         // Without Hagent, Career Ops prepares the application (fact-checked resume, cover letter, ATS score).
         // It waits "ready to submit" for the user to review and apply; it is never sent automatically.
-        if (!careerOps) return res.status(503).json({ error: 'Application preparation is not available yet.' });
-        try {
-            const prepared = await careerOps.createPreparedApplication(req.jobUsername, String(req.body?.jobId || ''));
-            return res.status(201).json({ application: prepared.application, preparedBy: 'career-ops', ats: prepared.ats, applyUrl: prepared.applyUrl });
-        } catch (error) {
-            if (!error.statusCode) throw error;
-            return res.status(error.statusCode).json({ error: error.message, ...(error.application ? { application: error.application } : {}) });
-        }
+        if (!careerOps) throw Object.assign(new Error('Application preparation is not available yet.'), { statusCode: 503 });
+        const prepared = await careerOps.createPreparedApplication(username, String(jobId || ''));
+        return { application: prepared.application, preparedBy: 'career-ops', ats: prepared.ats, applyUrl: prepared.applyUrl };
     }
-    const jobId = String(req.body?.jobId || '');
     const [jobResult, resumeResult, profileResult, answerResult] = await Promise.all([
         pool.query('SELECT * FROM job_postings WHERE id=$1 AND active=true', [jobId]),
-        pool.query('SELECT resume_text FROM resumes WHERE username=$1', [req.jobUsername]),
-        pool.query('SELECT * FROM job_profiles WHERE username=$1', [req.jobUsername]),
-        pool.query('SELECT question,answer,answer_type FROM job_answer_library WHERE username=$1 AND approved_for_auto_apply=true', [req.jobUsername]),
+        pool.query('SELECT resume_text FROM resumes WHERE username=$1', [username]),
+        pool.query('SELECT * FROM job_profiles WHERE username=$1', [username]),
+        pool.query('SELECT question,answer,answer_type FROM job_answer_library WHERE username=$1 AND approved_for_auto_apply=true', [username]),
     ]);
-    if (!jobResult.rows.length) return res.status(404).json({ error: 'That job is no longer available.' });
-    if (!resumeResult.rows.length) return res.status(400).json({ error: 'Upload your source resume before starting an application.' });
+    if (!jobResult.rows.length) throw Object.assign(new Error('That job is no longer available.'), { statusCode: 404 });
+    if (!resumeResult.rows.length) throw Object.assign(new Error('Upload your source resume before starting an application.'), { statusCode: 400 });
     const job = jobResult.rows[0];
-    const existing = await pool.query('SELECT * FROM job_applications WHERE username=$1 AND job_id=$2', [req.jobUsername, jobId]);
-    if (existing.rows.length) return res.status(409).json({ error: 'This job is already in your application tracker.', application: existing.rows[0] });
+    const existing = await pool.query('SELECT * FROM job_applications WHERE username=$1 AND job_id=$2', [username, jobId]);
+    if (existing.rows.length) throw Object.assign(new Error('This job is already in your application tracker.'), { statusCode: 409, application: existing.rows[0] });
     const created = await hagentCli(['issue', 'create', '--project', HAGENT_PROJECT_ID,
         '--title', `Tailor resume: ${job.title} at ${job.company || 'Unknown company'}`,
         '--description', applicationPrompt(job, resumeResult.rows[0].resume_text, profileResult.rows[0] || {}, answerResult.rows),
         '--assignee', HAGENT_RECRUITER_AGENT_ID, '--status', 'todo']);
     const result = await pool.query(
-        `INSERT INTO job_applications (username,job_id,hagent_issue_id,status,requires_login)
-         VALUES ($1,$2,$3,'tailoring',false) RETURNING *`,
-        [req.jobUsername, jobId, parseCreatedIssue(created)]
+        `INSERT INTO job_applications (username,job_id,hagent_issue_id,status,requires_login,apply_mode)
+         VALUES ($1,$2,$3,'tailoring',false,'career_ops') RETURNING *`,
+        [username, jobId, parseCreatedIssue(created)]
     );
     await recordApplicationEvent(result.rows[0].id, 'created', 'Resume tailoring queued with Hagent.');
     // Every application carries a Career Ops evaluation (score, legitimacy, CV gaps); never blocks or fails the application.
-    careerOps?.evaluateJobForUser(req.jobUsername, jobId).catch(error => console.error('Career Ops evaluation failed:', error.message));
-    await notifyUser(req.jobUsername, 'application_started', `Tailoring started: ${job.title}`, `Hagent is preparing and independently reviewing your application for ${job.company || 'this employer'}.`, '/jobs#applications');
-    res.status(202).json({ application: result.rows[0] });
+    careerOps?.evaluateJobForUser(username, jobId).catch(error => console.error('Career Ops evaluation failed:', error.message));
+    await notifyUser(username, 'application_started', `Tailoring started: ${job.title}`, `Hagent is preparing and independently reviewing your application for ${job.company || 'this employer'}.`, '/jobs#applications');
+    return { application: result.rows[0], preparedBy: 'hagent' };
+}
+
+app.post('/api/jobs/applications', requireAuth, asyncRoute(async (req, res) => {
+    try {
+        const prepared = await startCareerOpsApplication(req.jobUsername, String(req.body?.jobId || ''));
+        res.status(prepared.preparedBy === 'career-ops' ? 201 : 202).json(prepared);
+    } catch (error) {
+        if (!error.statusCode) throw error;
+        res.status(error.statusCode).json({ error: error.message, ...(error.application ? { application: error.application } : {}) });
+    }
+}));
+
+async function resolveDirectJobId(username, body) {
+    let jobId = String(body?.jobId || '');
+    if (jobId) return jobId;
+    const pasted = pastedJob(body || {});
+    if (!pasted) throw Object.assign(new Error('Provide a job title and the full job description.'), { statusCode: 400 });
+    if (!/^https:\/\//i.test(pasted.applyUrl || '')) throw Object.assign(new Error('Add the https link to the posting so you can open the employer application.'), { statusCode: 400 });
+    if (!careerOps?.saveManualJob) throw Object.assign(new Error('Application preparation is not available yet.'), { statusCode: 503 });
+    return (await careerOps.saveManualJob(pasted)).id;
+}
+
+app.post('/api/jobs/applications/direct', requireAuth, asyncRoute(async (req, res) => {
+    const mode = String(req.body?.mode || '');
+    if (mode !== 'regular' && mode !== 'add_skills') return res.status(400).json({ error: 'Choose Regular resume or Add skills.' });
+    try {
+        const jobId = await resolveDirectJobId(req.jobUsername, req.body || {});
+        const result = await applyToJob(applyContext(), { username: req.jobUsername, jobId, mode, skills: req.body?.skills });
+        if (result.outcome === 'skipped') return res.status(409).json({ error: result.detail || 'This job is already in your application tracker.', application: { id: result.applicationId } });
+        if (result.outcome === 'failed') return res.status(400).json({ error: result.detail || 'Unable to apply.' });
+        res.status(201).json(result);
+    } catch (error) {
+        if (error.statusCode) return res.status(error.statusCode).json({ error: error.message });
+        throw error;
+    }
+}));
+
+app.post('/api/jobs/applications/batch/preview', requireAuth, asyncRoute(async (req, res) => {
+    try {
+        let jobIds = (Array.isArray(req.body?.jobIds) ? req.body.jobIds : []).map(id => String(id || '').trim()).filter(Boolean);
+        if (!jobIds.length) jobIds = [await resolveDirectJobId(req.jobUsername, req.body || {})];
+        res.json(await previewMissingSkills(pool, req.jobUsername, jobIds));
+    } catch (error) {
+        if (error.statusCode) return res.status(error.statusCode).json({ error: error.message });
+        throw error;
+    }
+}));
+
+const batchesRunning = new Set();
+async function batchSummary(batchId, username) {
+    const found = await pool.query('SELECT id, mode, status, created_at, finished_at FROM application_batches WHERE id=$1 AND username=$2', [batchId, username]);
+    if (!found.rows.length) return null;
+    const items = await pool.query(
+        `SELECT i.job_id AS "jobId", i.outcome, i.application_id AS "applicationId", i.detail,
+                p.title, p.company, p.apply_url AS "applyUrl"
+         FROM application_batch_items i LEFT JOIN job_postings p ON p.id = i.job_id
+         WHERE i.batch_id=$1 ORDER BY i.id`,
+        [batchId]
+    );
+    const counts = { submitted: 0, ready: 0, needs_you: 0, skipped: 0, failed: 0, preparing: 0 };
+    for (const item of items.rows) if (Object.prototype.hasOwnProperty.call(counts, item.outcome)) counts[item.outcome] += 1;
+    return { ...found.rows[0], counts, items: items.rows };
+}
+
+async function processBatch(batchId) {
+    if (batchesRunning.has(batchId)) return;
+    batchesRunning.add(batchId);
+    try {
+        const found = await pool.query('SELECT * FROM application_batches WHERE id=$1', [batchId]);
+        const batch = found.rows[0];
+        if (!batch || batch.status !== 'running') return;
+        const done = new Set((await pool.query('SELECT job_id FROM application_batch_items WHERE batch_id=$1', [batchId])).rows.map(row => row.job_id));
+        const remaining = (Array.isArray(batch.job_ids) ? batch.job_ids : []).filter(id => !done.has(id));
+        if (remaining.length) {
+            await runBatch({
+                jobIds: remaining,
+                mode: batch.mode,
+                skillsByJob: batch.skills_by_job || {},
+                applyToJob: args => applyToJob(applyContext(), { ...args, username: batch.username, batchId }),
+                onResult: result => pool.query(
+                    `INSERT INTO application_batch_items (batch_id, job_id, outcome, application_id, detail) VALUES ($1,$2,$3,$4,$5)`,
+                    [batchId, result.jobId, result.outcome, result.applicationId || null, result.detail ? String(result.detail).slice(0, 500) : null]
+                ),
+            });
+        }
+        const finished = await pool.query(`UPDATE application_batches SET status='done', finished_at=now() WHERE id=$1 AND status='running' RETURNING username`, [batchId]);
+        if (finished.rows.length) {
+            const summary = await batchSummary(batchId, finished.rows[0].username);
+            const counts = summary?.counts || {};
+            await notifyUser(finished.rows[0].username, 'application_batch', 'Apply batch finished',
+                `${counts.submitted || 0} submitted, ${counts.ready || 0} ready, ${counts.needs_you || 0} need you, ${counts.skipped || 0} skipped, ${counts.failed || 0} failed.`,
+                '/jobs#applications');
+        }
+    } catch (error) {
+        console.error('batch failed:', error.message);
+    } finally {
+        batchesRunning.delete(batchId);
+    }
+}
+
+app.post('/api/jobs/applications/batch', requireAuth, asyncRoute(async (req, res) => {
+    const mode = String(req.body?.mode || '');
+    if (!['career_ops', 'regular', 'add_skills'].includes(mode)) return res.status(400).json({ error: 'Choose Career Ops, Regular resume, or Add skills.' });
+    const seen = new Set();
+    const unique = [];
+    const skipped = [];
+    for (const raw of Array.isArray(req.body?.jobIds) ? req.body.jobIds : []) {
+        const jobId = String(raw || '').trim();
+        if (!jobId) continue;
+        if (seen.has(jobId)) { skipped.push(jobId); continue; }
+        seen.add(jobId);
+        unique.push(jobId);
+    }
+    if (!unique.length) return res.status(400).json({ error: 'Select at least one job.' });
+    if (unique.length > BATCH_CAP) return res.status(400).json({ error: `Select at most ${BATCH_CAP} jobs at a time.` });
+    const skillsByJob = mode === 'add_skills' && req.body?.skillsByJob && typeof req.body.skillsByJob === 'object' ? req.body.skillsByJob : {};
+    const batchId = crypto.randomUUID();
+    await pool.query(
+        `INSERT INTO application_batches (id, username, mode, status, job_ids, skills_by_job) VALUES ($1,$2,$3,'running',$4::jsonb,$5::jsonb)`,
+        [batchId, req.jobUsername, mode, JSON.stringify(unique), JSON.stringify(skillsByJob)]
+    );
+    for (const jobId of skipped) {
+        await pool.query(
+            `INSERT INTO application_batch_items (batch_id, job_id, outcome, detail) VALUES ($1,$2,'skipped',$3)`,
+            [batchId, jobId, 'Already selected in this batch.']
+        );
+    }
+    setImmediate(() => { processBatch(batchId).catch(error => console.error('batch failed:', error.message)); });
+    res.status(202).json({ batchId, total: unique.length });
+}));
+
+app.get('/api/jobs/applications/batches/:id', requireAuth, asyncRoute(async (req, res) => {
+    const summary = await batchSummary(req.params.id, req.jobUsername);
+    if (!summary) return res.status(404).json({ error: 'Batch not found.' });
+    res.json(summary);
 }));
 
 // Progress of applications Hagent is still working on is checked in the background. The list used to wait
@@ -946,13 +1155,13 @@ const readerOutdated = row => {
 };
 const withFacts = row => { const facts = resumeFactsOf(row); return { ...row, resumePages: facts.pages, resumeSummaryLines: facts.summaryLines, outdatedReader: readerOutdated(row) }; };
 const tooLong = row => ['ready_to_submit', 'action_required'].includes(row.status) && (row.resumePages > 1 || row.resumeSummaryLines > RESUME_LIMITS.summaryLines || row.outdatedReader) && !String(row.error || '').startsWith(REWRITE_FAILED);
-const needsRewrite = row => tooLong(row) || (row.status === 'needs_review' && !String(row.error || '').startsWith(REWRITE_FAILED))
-    || (['tailoring', 'verifying'].includes(row.status) && Date.now() - new Date(row.updated_at).getTime() > REWRITE_AFTER_MINUTES * 60000 && !String(row.error || '').startsWith(REWRITE_FAILED));
+const needsRewrite = row => allowsCareerOpsRewrite(row) && (tooLong(row) || (row.status === 'needs_review' && !String(row.error || '').startsWith(REWRITE_FAILED))
+    || (['tailoring', 'verifying'].includes(row.status) && Date.now() - new Date(row.updated_at).getTime() > REWRITE_AFTER_MINUTES * 60000 && !String(row.error || '').startsWith(REWRITE_FAILED)));
 
 async function autoRewriteApplications(username) {
     if (!careerOps) return;
     const rows = (await pool.query(
-        `SELECT id,status,error,updated_at,quality_score,tailored_resume,resume_version,quality_notes FROM job_applications
+        `SELECT id,status,error,updated_at,quality_score,tailored_resume,resume_version,quality_notes,apply_mode FROM job_applications
          WHERE username=$1 AND status IN ('needs_review','tailoring','verifying','ready_to_submit','action_required') ORDER BY updated_at LIMIT 80`, [username]
     )).rows.map(withFacts).filter(row => needsRewrite(row) && !applicationsBeingRewritten.has(row.id) && !applicationsBeingSynced.has(row.id));
     let rewritten = 0;
@@ -989,6 +1198,7 @@ app.get('/api/jobs/applications', requireAuth, asyncRoute(async (req, res) => {
     await careerOps?.schemaReady; // the result query joins job_evaluations
     const rows = (await pool.query(
         `SELECT a.id,a.job_id,a.status,a.tailored_resume,a.cover_letter,a.resume_version,a.cover_letter_version,a.quality_score,a.quality_verdict,
+                a.apply_mode,a.resume_hash,a.batch_id,a.resume_filename,
                 a.quality_notes,a.requires_login,a.submission_mode,a.submission_provider,a.confirmation_reference,
                 a.error,a.created_at,a.updated_at,a.applied_at,
                 p.title,p.company,p.location,p.apply_url AS "applyUrl",p.source,p.posted_at AS "postedAt",
@@ -1003,7 +1213,7 @@ app.get('/api/jobs/applications', requireAuth, asyncRoute(async (req, res) => {
         : (applicationsBeingRewritten.has(row.id) || needsRewrite(row)) ? 'rewriting'
         : row.status === 'tailoring' || applicationsBeingSynced.has(row.id) ? 'preparing' : row.status === 'verifying' ? 'reviewing' : null;
     const withPages = rows.map(withFacts);
-    const processingOfRow = row => (tooLong(row) && !applicationsBeingSynced.has(row.id)) ? 'rewriting' : processingOf(row);
+    const processingOfRow = row => (allowsCareerOpsRewrite(row) && tooLong(row) && !applicationsBeingSynced.has(row.id)) ? 'rewriting' : processingOf(row);
     const withProcessing = withPages.map(row => ({ ...row, processing: processingOfRow(row) }));
     const scoring = !!careerOps?.isScoring(req.jobUsername);
     const syncing = rows.some(row => ['tailoring', 'verifying'].includes(row.status));
@@ -1073,8 +1283,19 @@ async function documentFor(req, column, versionColumn) {
 
 app.get('/api/jobs/applications/:id/resume', requireAuth, asyncRoute(async (req, res) => {
     const row = await documentFor(req, 'tailored_resume', 'resume_version');
-    if (!row || !row.markdown) return res.status(404).json({ error: 'Tailored resume is not ready.' });
-    sendDocument(res, { markdown: row.markdown, format: req.query.format, baseName: [row.full_name, 'Resume', row.company || row.title, `v${row.version}`].filter(Boolean).join(' - ') });
+    if (row?.markdown) {
+        return sendDocument(res, { markdown: row.markdown, format: req.query.format, baseName: [row.full_name, 'Resume', row.company || row.title, `v${row.version}`].filter(Boolean).join(' - ') });
+    }
+    const file = await pool.query(
+        `SELECT v.file_bytes, v.original_filename, v.content_type
+         FROM job_applications a JOIN resume_versions v ON v.id = a.resume_version_id
+         WHERE a.id=$1 AND a.username=$2`,
+        [req.params.id, req.jobUsername]
+    );
+    const stored = file.rows[0];
+    if (!stored?.file_bytes) return res.status(404).json({ error: 'Stored resume is not available.' });
+    res.set('X-Content-Type-Options', 'nosniff');
+    res.attachment(stored.original_filename || 'resume').type(stored.content_type || 'application/octet-stream').send(stored.file_bytes);
 }));
 
 app.get('/api/jobs/applications/:id/cover-letter', requireAuth, asyncRoute(async (req, res) => {
@@ -1494,6 +1715,8 @@ async function backgroundTick() {
             await syncPendingApplications(username).catch(error => console.error('background sync failed:', error.message));
             await autoRewriteApplications(username).catch(error => console.error('background rewrite failed:', error.message));
         }
+        const pendingBatches = await pool.query("SELECT id FROM application_batches WHERE status='running'");
+        for (const row of pendingBatches.rows) await processBatch(row.id);
     } catch (error) { console.error('background tick failed:', error.message); } finally { backgroundRunning = false; }
 }
 const backgroundTimer = BACKGROUND_MINUTES > 0 && process.env.NODE_ENV !== 'test' ? setInterval(backgroundTick, BACKGROUND_MINUTES * 60000) : null;

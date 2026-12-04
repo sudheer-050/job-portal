@@ -2,11 +2,11 @@
 
 ![Job Portal overview](docs/images/job-portal.png)
 
-**Product version:** 3.3.0
+**Product version:** 3.7.0
 
 **Release level:** Stable
 
-**Last reviewed:** 2026-11-06
+**Last reviewed:** 2026-12-04
 
 A self-hosted job discovery application that collects postings from multiple
 public job APIs and employer applicant-tracking systems, then ranks them against
@@ -18,7 +18,7 @@ resume.
 **Versions & updates:** [myhai.org/jobs/updates](https://myhai.org/jobs/updates)
 
 ## Windows installer
-Download **Job-Portal-Setup-3.6.0.exe** from the [latest release](https://github.com/sudheer-050/job-portal/releases/latest). It needs [Docker Desktop](https://www.docker.com/products/docker-desktop/). The installer sets everything up, creates random secrets for your machine on first run, builds the app and opens it at http://localhost:3188. Use the Start menu entries to stop it or read its logs. Your data is kept in a Docker volume.
+Download the Windows installer from the [latest release](https://github.com/sudheer-050/job-portal/releases/latest). It needs [Docker Desktop](https://www.docker.com/products/docker-desktop/). The installer sets everything up, creates random secrets for your machine on first run, builds the app and opens it at http://localhost:3188. Use the Start menu entries to stop it or read its logs. Your data is kept in a Docker volume.
 
 ## What this is
 
@@ -31,7 +31,7 @@ It is designed for the candidate—not the employer. The portal keeps your verif
 1. **Complete Profile & Resume.** Add your identity, desired roles, locations, salary and work preferences, qualifications, work authorization, skills, source resume, and approved screening answers.
 2. **Open Discover Jobs.** Review ranked matches and the explanation for each score. Save strong possibilities, hide poor fits, or report a bad listing.
 3. **Create a Focus Plan.** Select Focus for priority roles, assign the hiring stage, add recruiter/contact notes, and schedule the next follow-up.
-4. **Prepare an application.** Select Tailor & Apply. Hagent prepares the resume and cover letter, then a separate reviewer checks truthfulness and quality.
+4. **Apply.** On a job card or its detail, choose **Career Ops** (tailored resume and cover letter), **Regular resume** (your uploaded file, unchanged), or **Add skills** (only confirmed missing skills). You can select several jobs and apply to them together.
 5. **Follow the Action Center.** Complete login, CAPTCHA, missing-answer, or unsupported-portal steps when the application is marked Action Required.
 6. **Track progress.** Use Applications for preparing, ready, action-required, and applied jobs. The portal preserves events, document versions, quality scores, links, and confirmation references.
 7. **Prepare for interviews.** Build the job-specific roadmap, complete research and STAR stories, practice technical topics, write interviewer questions, and record interviews and offers.

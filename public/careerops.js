@@ -379,8 +379,10 @@
             '<p class="hint">Apply to one job from start to finish: check the fit, prepare a fact-checked resume and cover letter, start the application, apply on the employer\'s site, and track it. Nothing is ever sent for you.</p>' +
             '<label for="coJob">Job</label><select id="coJob">' + jobOptions() + '</select>' +
             '<div id="coPasteWrap">' + (state.jobId ? '' : pasteFields()) + '</div>' +
-            '<div class="co-row"><button type="button" class="btn btn-primary" id="coStartBtn">Start application</button></div>' +
-            '<p class="co-note">Starting runs the Career Ops check first. A pasted job needs the https link to its posting so you can open the employer page.</p>' +
+            '<div class="co-row apply-choices"><button type="button" class="btn btn-primary" id="coStartBtn">Career Ops</button>' +
+            '<button type="button" class="btn btn-ghost" id="coRegularBtn">Regular resume</button>' +
+            '<button type="button" class="btn btn-ghost" id="coAddSkillsBtn">Add skills</button></div>' +
+            '<p class="co-note">Career Ops checks the fit, then prepares a fact-checked resume and cover letter. Regular resume sends your uploaded file unchanged. Add skills only appends skills you confirm. A pasted job needs the https link to its posting.</p>' +
             '<div class="co-error" id="coError" role="alert" hidden></div><div id="coApplyOut"></div>';
         document.getElementById('coJob').value = state.jobId;
         if (state.application) renderApplyOut(state.application);
@@ -531,6 +533,11 @@
         if (t.id === 'coEvalBtn') runEvaluate(t);
         else if (t.id === 'coResumeBtn') { readDraft(); setTab('resume'); }
         else if (t.id === 'coStartBtn') startApplication(t, false);
+        else if (t.id === 'coRegularBtn' || t.id === 'coAddSkillsBtn') {
+            if (!window.portalApply) return;
+            var directMode = t.id === 'coRegularBtn' ? 'regular' : 'add_skills';
+            window.portalApply({ mode: directMode, jobId: state.jobId, paste: state.jobId ? null : jobPayload() }).catch(function (error) { showError(error.message); });
+        }
         else if (t.id === 'coStartAnyway') startApplication(document.getElementById('coStartBtn'), true);
         else if (t.id === 'coApplyBack') { var holder = document.getElementById('coApplyOut'); if (holder) holder.innerHTML = ''; }
         else if (t.id === 'coMarkApplied') markApplied(t);

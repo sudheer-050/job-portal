@@ -12,6 +12,7 @@ const { pageCount, renderDocument } = require('../documents/export');
 const { checkCoverLetter, metricGaps, recruiterVerdict } = require('./recruiter');
 const { applyConfirmedSkills } = require('./confirm');
 const { mergeSkills } = require('../profile/sources');
+const { allowsCareerOpsRewrite } = require('../apply/direct');
 const { acceptBulkSkills, rememberedUsedFor, visibleGaps } = require('./remembered');
 const { alertsFromPipeline, summarizeEvaluation, summaryFromRow } = require('./flow');
 const { analyzePatterns, canonicalState, nextFollowUp } = require('./tracker');
@@ -543,8 +544,8 @@ function registerCareerOps(app, { pool, requireAuth, asyncRoute, ready, env = pr
         let inserted;
         try {
             inserted = await pool.query(
-                `INSERT INTO job_applications (username,job_id,status,tailored_resume,cover_letter,quality_score,quality_verdict,quality_notes,requires_login)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,false) RETURNING id,job_id,status,quality_score,created_at`,
+                `INSERT INTO job_applications (username,job_id,status,tailored_resume,cover_letter,quality_score,quality_verdict,quality_notes,requires_login,apply_mode)
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,false,'career_ops') RETURNING id,job_id,status,quality_score,created_at`,
                 [username, job.id, status, payload.resume.markdown, payload.coverLetter.text, ats.score, payload.factCheck.ok ? 'PASS' : 'REVIEW', notes]
             );
         } catch (error) {
@@ -584,9 +585,10 @@ function registerCareerOps(app, { pool, requireAuth, asyncRoute, ready, env = pr
     // The new resume must pass the same fact check as any other; otherwise nothing changes.
     async function rewriteApplication(username, applicationId, reason = 'it needed a rewrite', { includeReady = false } = {}) {
         await schemaReady;
-        const found = await pool.query('SELECT id,job_id,status,quality_score FROM job_applications WHERE id=$1 AND username=$2', [applicationId, username]);
+        const found = await pool.query('SELECT id,job_id,status,quality_score,apply_mode FROM job_applications WHERE id=$1 AND username=$2', [applicationId, username]);
         const row = found.rows[0];
         if (!row) throw httpError(404, 'Application not found.');
+        if (!allowsCareerOpsRewrite(row)) throw httpError(409, 'This application keeps the uploaded resume and is not rewritten.');
         const rewritable = includeReady ? ['needs_review', 'tailoring', 'verifying', 'ready_to_submit', 'action_required'] : ['needs_review', 'tailoring', 'verifying'];
         if (!rewritable.includes(row.status)) throw httpError(409, 'Only applications that are being prepared or need review can be rewritten.');
         const ctx = await context(username);
@@ -700,6 +702,7 @@ function registerCareerOps(app, { pool, requireAuth, asyncRoute, ready, env = pr
     async function refreshDrafts(username) {
         const rows = (await pool.query(
             `SELECT id, status, quality_score FROM job_applications WHERE username=$1
+             AND (apply_mode IS NULL OR apply_mode = 'career_ops')
              AND (status IN ('needs_review','tailoring','verifying') OR (status='ready_to_submit' AND quality_notes LIKE '{"source":"career-ops"%'))
              ORDER BY updated_at DESC LIMIT 60`, [username]
         )).rows;
@@ -729,7 +732,7 @@ function registerCareerOps(app, { pool, requireAuth, asyncRoute, ready, env = pr
         res.json(await refreshDrafts(req.jobUsername));
     }));
 
-    return { createPreparedApplication, isScoring: username => scoringUsers.has(username), rewriteApplication, dashboardStats, evaluateJobForUser, rememberedSkills: async username => (await rememberedSkills(username)).map(item => item.skill), schemaReady, syncAlerts };
+    return { createPreparedApplication, saveManualJob, isScoring: username => scoringUsers.has(username), rewriteApplication, dashboardStats, evaluateJobForUser, rememberedSkills: async username => (await rememberedSkills(username)).map(item => item.skill), schemaReady, syncAlerts };
 }
 
 module.exports = { SCHEMA, pastedJob, registerCareerOps, toJob };

@@ -72,7 +72,11 @@
     function setStatus(text) { lastStatus = text; statusEl.textContent = text; }
 
     /* ---------- Cards ---------- */
-    function cardId(card) { var button = card.querySelector('[data-save-job]'); return button ? button.dataset.saveJob : ''; }
+    function cardId(card) {
+        if (card.dataset.jobId) return card.dataset.jobId;
+        var button = card.querySelector('[data-save-job]');
+        return button ? button.dataset.saveJob : '';
+    }
     function cards() { return Array.prototype.slice.call(recs.querySelectorAll('.job-card')); }
 
     function decorate() {
