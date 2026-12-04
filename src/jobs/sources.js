@@ -1,6 +1,7 @@
 'use strict';
 
 const { normalizeJob, parseAnnualSalary, tokens } = require('./core');
+const { deriveJobPageUrl } = require('./links');
 
 const USER_AGENT = 'JobPortal/1.0';
 
@@ -119,14 +120,18 @@ function createBoardSources(env = process.env) {
             name: 'greenhouse', targets: parseTargets(env.JOB_GREENHOUSE_BOARDS),
             fetch: async target => {
                 const data = await fetchJson(`https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(target.slug)}/jobs?content=true`);
-                return validJobs((data.jobs || []).map(j => ({ source: 'greenhouse', sourceId: `${target.slug}:${j.id}`, title: j.title, company: target.company, location: j.location?.name, description: j.content, applyUrl: j.absolute_url, postedAt: j.updated_at, metadata: { board: target.slug, departments: (j.departments || []).map(d => d.name) } })));
+                return validJobs((data.jobs || []).map(j => ({ source: 'greenhouse', sourceId: `${target.slug}:${j.id}`, title: j.title, company: target.company, location: j.location?.name, description: j.content, jobUrl: j.absolute_url, applyUrl: j.absolute_url, postedAt: j.updated_at, metadata: { board: target.slug, departments: (j.departments || []).map(d => d.name) } })));
             },
         },
         {
             name: 'lever', targets: parseTargets(env.JOB_LEVER_SITES),
             fetch: async target => {
                 const data = await fetchJson(`https://api.lever.co/v0/postings/${encodeURIComponent(target.slug)}?mode=json&limit=500`);
-                return validJobs((Array.isArray(data) ? data : []).map(j => ({ source: 'lever', sourceId: `${target.slug}:${j.id}`, title: j.text, company: target.company, location: j.categories?.location || (j.categories?.allLocations || []).join(', '), workplaceType: j.workplaceType, description: j.descriptionPlain || j.description, applyUrl: j.applyUrl || j.hostedUrl, postedAt: j.createdAt ? new Date(j.createdAt) : null, metadata: { board: target.slug, team: j.categories?.team, commitment: j.categories?.commitment } })));
+                return validJobs((Array.isArray(data) ? data : []).map(j => {
+                    const applyUrl = j.applyUrl || j.hostedUrl;
+                    const jobUrl = j.hostedUrl || deriveJobPageUrl(applyUrl);
+                    return { source: 'lever', sourceId: `${target.slug}:${j.id}`, title: j.text, company: target.company, location: j.categories?.location || (j.categories?.allLocations || []).join(', '), workplaceType: j.workplaceType, description: j.descriptionPlain || j.description, jobUrl, applyUrl, postedAt: j.createdAt ? new Date(j.createdAt) : null, metadata: { board: target.slug, team: j.categories?.team, commitment: j.categories?.commitment } };
+                }));
             },
         },
         {
@@ -135,15 +140,21 @@ function createBoardSources(env = process.env) {
                 const data = await fetchJson(`https://api.ashbyhq.com/posting-api/job-board/${encodeURIComponent(target.slug)}?includeCompensation=true`);
                 return validJobs((data.jobs || []).filter(j => j.isListed !== false).map(j => {
                     const salary = parseAnnualSalary(j.compensation);
-                    return { source: 'ashby', sourceId: `${target.slug}:${j.jobUrl || j.applyUrl}`, title: j.title, company: target.company, location: [j.location, ...(j.secondaryLocations || []).map(l => l.location)].filter(Boolean).join('; '), workplaceType: j.workplaceType, remote: j.isRemote, salaryMin: salary.min, salaryMax: salary.max, description: j.descriptionPlain || j.descriptionHtml, applyUrl: j.applyUrl || j.jobUrl, postedAt: j.publishedAt, metadata: { board: target.slug, department: j.department, team: j.team, employmentType: j.employmentType } };
+                    const applyUrl = j.applyUrl || j.jobUrl;
+                    const jobUrl = j.jobUrl || deriveJobPageUrl(applyUrl);
+                    return { source: 'ashby', sourceId: `${target.slug}:${j.id || jobUrl || applyUrl}`, title: j.title, company: target.company, location: [j.location, ...(j.secondaryLocations || []).map(l => l.location)].filter(Boolean).join('; '), workplaceType: j.workplaceType, remote: j.isRemote, salaryMin: salary.min, salaryMax: salary.max, description: j.descriptionPlain || j.descriptionHtml, jobUrl, applyUrl, postedAt: j.publishedAt, metadata: { board: target.slug, department: j.department, team: j.team, employmentType: j.employmentType } };
                 }));
             },
         },
         {
             name: 'workable', targets: parseTargets(env.JOB_WORKABLE_ACCOUNTS),
             fetch: async target => {
-                const data = await fetchJson(`https://www.workable.com/api/accounts/${encodeURIComponent(target.slug)}?details=true`);
-                return validJobs((data.jobs || []).map(j => ({ source: 'workable', sourceId: `${target.slug}:${j.shortcode || j.code}`, title: j.title, company: target.company || data.name, location: [j.city, j.state, j.country].filter(Boolean).join(', '), workplaceType: j.workplace_type, remote: j.telecommuting, description: j.description, applyUrl: j.url || j.application_url || j.shortlink, postedAt: j.published_on || j.created_at, metadata: { board: target.slug, department: j.department, employmentType: j.employment_type } })));
+                const data = await fetchJson(`https://apply.workable.com/api/v1/widget/accounts/${encodeURIComponent(target.slug)}?details=true`);
+                return validJobs((data.jobs || []).map(j => {
+                    const applyUrl = j.application_url || j.url || j.shortlink;
+                    const jobUrl = (j.url && /\/j\/[^/]+/i.test(j.url)) ? j.url : (j.shortlink || j.url || applyUrl);
+                    return { source: 'workable', sourceId: `${target.slug}:${j.shortcode || j.code || j.id}`, title: j.title, company: target.company || data.name, location: [j.city, j.state, j.country].filter(Boolean).join(', '), workplaceType: j.workplace_type || j.workplace, remote: j.telecommuting, description: j.description, jobUrl, applyUrl, postedAt: j.published_on || j.created_at, metadata: { board: target.slug, department: j.department, employmentType: j.employment_type } };
+                }));
             },
         },
     ];
