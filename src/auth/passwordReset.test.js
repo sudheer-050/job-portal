@@ -42,7 +42,7 @@ function setup({ clock = { t: NOW }, sendMailImpl } = {}) {
     ]);
     const sent = [];
     const sendMail = sendMailImpl || (async details => { sent.push(details); });
-    const service = createPasswordResetService({ store, sendMail, baseUrl: 'https://myhai.org', now: () => clock.t, bcryptRounds: 4, logger: silent });
+    const service = createPasswordResetService({ store, sendMail, baseUrl: 'https://sudheerkumargandiboyana.com', now: () => clock.t, bcryptRounds: 4, logger: silent });
     return { store, sent, service, clock };
 }
 const tokenFrom = link => link.split('#token=')[1];
@@ -72,7 +72,7 @@ test('a known account (by username or email, any case) gets a link with the toke
         assert.equal((await service.requestReset(id)).issued, true, id);
         assert.equal(sent.length, 1);
         assert.equal(sent[0].to, 'Jordan@Example.com');
-        assert.match(sent[0].link, /^https:\/\/myhai\.org\/jobs\/reset#token=[A-Za-z0-9_-]{43}$/);
+        assert.match(sent[0].link, /^https:\/\/sudheerkumargandiboyana\.com\/jobs\/reset#token=[A-Za-z0-9_-]{43}$/);
         assert.ok(!sent[0].link.includes('?'), 'token must not be in the query string');
         const raw = tokenFrom(sent[0].link);
         assert.equal(store.db.tokens[0].tokenHash, hashToken(raw));
@@ -155,9 +155,9 @@ test('an email delivery failure never throws or leaks', async () => {
 });
 
 test('the email escapes the username and carries the link and expiry', () => {
-    const { subject, text, html } = composeResetEmail({ username: '<b>x</b>', link: 'https://myhai.org/jobs/reset#token=abc' });
+    const { subject, text, html } = composeResetEmail({ username: '<b>x</b>', link: 'https://sudheerkumargandiboyana.com/jobs/reset#token=abc' });
     assert.match(subject, /Reset/);
-    assert.ok(text.includes('https://myhai.org/jobs/reset#token=abc') && text.includes('30 minutes'));
+    assert.ok(text.includes('https://sudheerkumargandiboyana.com/jobs/reset#token=abc') && text.includes('30 minutes'));
     assert.ok(!html.includes('<b>x</b>') && html.includes('&lt;b&gt;'));
 });
 
@@ -200,7 +200,7 @@ async function startApp() {
     const pool = { query: async () => ({ rows: [] }), connect: async () => ({ query: async () => ({ rows: [] }), release() {} }) };
     const app = express();
     app.use(express.json());
-    registerPasswordReset(app, { pool, ready: Promise.resolve(), env: { PUBLIC_BASE_URL: 'https://myhai.org' }, logger: silent });
+    registerPasswordReset(app, { pool, ready: Promise.resolve(), env: { PUBLIC_BASE_URL: 'https://sudheerkumargandiboyana.com' }, logger: silent });
     const server = await new Promise(resolve => { const s = app.listen(0, () => resolve(s)); });
     const base = `http://127.0.0.1:${server.address().port}`;
     const post = (route, body) => fetch(base + route, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });

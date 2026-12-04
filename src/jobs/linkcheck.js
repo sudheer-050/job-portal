@@ -8,7 +8,7 @@ const { classifyJobLink } = require('./links');
  * A redirect to the board homepage is stored as gone so the button will not use it.
  */
 async function checkPostingLinks(pool, { limit = 8, fetchImpl, lookup } = {}) {
-    const rows = await pool.query(
+    const { rows } = await pool.query(
         `SELECT id, job_url, apply_url FROM job_postings
          WHERE active = true AND COALESCE(job_url, apply_url) IS NOT NULL
            AND (
